@@ -1,0 +1,47 @@
+# Python & virtual environment
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+build/
+dist/
+*.egg-info/
+
+# Testing & Coverage
+.pytest_cache/
+.coverage
+htmlcov/
+*test*.db
+
+# Secrets & local configuration
+.env
+*.env
+!.env.example
+credentials.json
+token.json
+claim_config.json
+
+# User data, invoices, database, reports, and logs
+data/*.pdf
+data/*.db
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm
+data/*.sqlite
+data/*.sqlite3
+claims/
+logs/
+*.log
+
+# Streamlit
+.streamlit/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/settings.json
+*.swp
+*~

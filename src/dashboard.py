@@ -1,0 +1,1165 @@
+from __future__ import annotations
+
+import hashlib
+import io
+import os
+import sys
+import time
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+import pandas as pd
+from pypdf import PdfReader
+import streamlit as st
+
+from src.extractor import (
+    ClaimDocument,
+    apply_guardrails,
+    check_ollama_status,
+    fallback_rule_based_parse,
+    parse_document_text,
+    smart_hybrid_parse,
+)
+from src.gmail_oauth import (
+    build_authorization_url,
+    exchange_code_for_token,
+    fetch_gmail_oauth_pdfs,
+    get_oauth_last_status,
+    is_authenticated as is_google_authenticated,
+    is_oauth_configured,
+    revoke_oauth_access,
+    start_local_oauth_listener,
+)
+from src.ledger import (
+    ClaimLedger,
+    file_sha256,
+    load_historical_claims_from_db,
+    save_items_to_ledger,
+)
+from src.logger import (
+    current_local_datetime,
+    end_lifecycle_run,
+    get_recent_lifecycle_runs,
+    read_module_log,
+    start_lifecycle_run,
+)
+from src.reporter import filter_and_dedupe_claims, write_claim_reports
+
+DB_PATH = PROJECT_ROOT / "data" / "claims.db"
+DATA_DIR = PROJECT_ROOT / "data"
+OUTPUT_DIR = PROJECT_ROOT / "claims"
+
+
+def _load_env_file() -> None:
+    env_file = PROJECT_ROOT / ".env"
+    if env_file.exists():
+        for raw_line in env_file.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
+_load_env_file()
+
+st.set_page_config(
+    page_title="Reimbursement Claim Assistant",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+# Minimalist design system (Theme-adaptive for both Light & Dark / Black themes)
+st.markdown(
+    """
+    <style>
+    /* Global Typography & Spacing - inherit theme colors */
+    html, body, [class*="css"] {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+    .main .block-container {
+        padding-top: 2rem;
+        padding-bottom: 3rem;
+        max-width: 1200px;
+    }
+
+    /* Fluid Animation Keyframes */
+    @keyframes tabFadeIn {
+        from {
+            opacity: 0;
+            transform: translateY(6px);
+        }
+        to {
+            opacity: 1;
+            transform: translateY(0);
+        }
+    }
+    @keyframes subtlePop {
+        from {
+            opacity: 0;
+            transform: scale(0.99);
+        }
+        to {
+            opacity: 1;
+            transform: scale(1);
+        }
+    }
+
+    /* Tab switching animation */
+    [data-baseweb="tab-panel"] {
+        animation: tabFadeIn 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+
+    /* Minimalist Metric Cards - Adaptive & Animated */
+    .metric-card {
+        background: var(--secondary-background-color, rgba(128, 128, 128, 0.06));
+        border: 1px solid rgba(128, 128, 128, 0.2);
+        border-radius: 8px;
+        padding: 18px 20px;
+        margin-bottom: 10px;
+        transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+                    border-color 0.22s ease,
+                    box-shadow 0.22s ease;
+        will-change: transform, box-shadow;
+    }
+    .metric-card:hover {
+        transform: translateY(-2px);
+        border-color: rgba(128, 128, 128, 0.35);
+        box-shadow: 0 6px 16px rgba(0, 0, 0, 0.05);
+    }
+    .metric-header {
+        font-size: 11px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--text-color, inherit);
+        opacity: 0.65;
+        margin-bottom: 6px;
+    }
+    .metric-val {
+        font-size: 26px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+        color: var(--text-color, inherit);
+        line-height: 1.2;
+    }
+    .metric-sub {
+        font-size: 12px;
+        color: var(--text-color, inherit);
+        opacity: 0.65;
+        margin-top: 6px;
+    }
+
+    /* Status indicators */
+    .status-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        font-weight: 500;
+        padding: 4px 10px;
+        border-radius: 9999px;
+        transition: all 0.2s ease;
+    }
+    .status-badge.online {
+        background: rgba(34, 197, 94, 0.12);
+        color: #22c55e;
+        border: 1px solid rgba(34, 197, 94, 0.3);
+    }
+    .status-badge.offline {
+        background: rgba(148, 163, 184, 0.12);
+        color: var(--text-color, inherit);
+        opacity: 0.75;
+        border: 1px solid rgba(148, 163, 184, 0.25);
+    }
+    .status-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        display: inline-block;
+    }
+    .status-dot.online {
+        background: #16a34a;
+    }
+    .status-dot.offline {
+        background: #94a3b8;
+    }
+
+    /* Clean Minimalist Tabs (Silky transitions) */
+    .stTabs [data-baseweb="tab-highlight"] {
+        display: none !important;
+    }
+    .stTabs [data-baseweb="tab-border"] {
+        display: none !important;
+    }
+    .stTabs [data-baseweb="tab-list"] {
+        border-bottom: 1px solid rgba(128, 128, 128, 0.15);
+        gap: 6px;
+        margin-bottom: 1.2rem;
+    }
+    .stTabs [data-baseweb="tab"] {
+        font-size: 14px;
+        font-weight: 500;
+        color: var(--text-color, inherit) !important;
+        opacity: 0.65;
+        padding: 8px 16px;
+        border-radius: 6px;
+        border: none !important;
+        background: transparent !important;
+        transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1) !important;
+        cursor: pointer;
+    }
+    .stTabs [data-baseweb="tab"]:hover {
+        opacity: 0.95;
+        background: rgba(128, 128, 128, 0.08) !important;
+        transform: translateY(-0.5px);
+    }
+    .stTabs [aria-selected="true"] {
+        color: var(--text-color, inherit) !important;
+        opacity: 1 !important;
+        font-weight: 600;
+        background: rgba(128, 128, 128, 0.14) !important;
+        border: none !important;
+        transform: none !important;
+    }
+
+    /* Tactile Button Micro-interactions */
+    .stButton > button,
+    button[data-testid="baseButton-primary"],
+    button[data-testid="baseButton-secondary"],
+    .stDownloadButton > button {
+        transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1) !important;
+        border-radius: 6px !important;
+    }
+    .stButton > button:hover,
+    button[data-testid="baseButton-primary"]:hover,
+    button[data-testid="baseButton-secondary"]:hover,
+    .stDownloadButton > button:hover {
+        transform: translateY(-1.5px);
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06) !important;
+    }
+    .stButton > button:active,
+    button[data-testid="baseButton-primary"]:active,
+    button[data-testid="baseButton-secondary"]:active,
+    .stDownloadButton > button:active {
+        transform: translateY(0px);
+        box-shadow: none !important;
+    }
+
+    /* Smooth Chart & Dataframe Transitions */
+    [data-testid="stArrowVegaLiteChart"],
+    [data-testid="stDataFrame"],
+    [data-testid="stTable"] {
+        animation: tabFadeIn 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+
+    /* Subdued Info Box - Adaptive to theme */
+    .subdued-box {
+        background: var(--secondary-background-color, rgba(128, 128, 128, 0.06));
+        border: 1px solid rgba(128, 128, 128, 0.2);
+        border-radius: 8px;
+        padding: 16px 20px;
+        margin-bottom: 16px;
+        transition: border-color 0.2s ease;
+    }
+    .subdued-box:hover {
+        border-color: rgba(128, 128, 128, 0.3);
+    }
+    .subdued-box-title {
+        font-weight: 600;
+        font-size: 13.5px;
+        color: var(--text-color, inherit);
+        margin-bottom: 4px;
+    }
+    .subdued-box-desc {
+        font-size: 13px;
+        color: var(--text-color, inherit);
+        opacity: 0.75;
+        line-height: 1.5;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+# Ensure SQLite ledger exists on startup
+if not DB_PATH.exists():
+    ClaimLedger(DB_PATH).close()
+
+# Initialize Session State
+if "processed_items" not in st.session_state:
+    st.session_state.processed_items = []
+if "last_run_summary" not in st.session_state:
+    st.session_state.last_run_summary = None
+
+
+def extract_from_pdf_stream(
+    stream: io.BytesIO | Path,
+    filename: str,
+    engine_mode: str = "rule",
+) -> ClaimDocument:
+    """Extracts text and runs parsing on any PDF file or in-memory upload."""
+    if isinstance(stream, Path):
+        reader = PdfReader(str(stream))
+    else:
+        reader = PdfReader(stream)
+    pages = [(page.extract_text() or "").strip() for page in reader.pages]
+    doc_text = "\n\n".join(t for t in pages if t).strip()
+    if not doc_text:
+        return ClaimDocument(provider="Unknown", amount_inr=0.0)
+
+    if engine_mode == "rule":
+        doc = fallback_rule_based_parse(doc_text, filename=filename)
+        return apply_guardrails(doc, doc_text, filename=filename)
+    if engine_mode == "hybrid":
+        return smart_hybrid_parse(doc_text, filename=filename)
+    return parse_document_text(doc_text, filename=filename)
+
+
+def run_ingestion_pipeline(
+    source_label: str,
+    run_action: str,
+    engine_mode: str,
+    file_paths: list[Path] | None = None,
+    uploaded_files: list | None = None,
+    fetch_fn=None,
+) -> None:
+    """Runs ingestion with live step-by-step progress, completion status, and persistent state."""
+    run_ctx = start_lifecycle_run(action=run_action, source="web")
+    started_at = time.perf_counter()
+    engine_label = {
+        "rule": "Deterministic Rule Engine",
+        "hybrid": "Smart Hybrid (Rules + LLM Fallback)",
+        "ollama": "Ollama Local LLM",
+    }.get(engine_mode, "Deterministic Rule Engine")
+
+    # Build quick lookup cache of already-verified claims in SQLite (skip re-parsing / LLM!)
+    cached_by_hash = {
+        item["file_hash"]: item
+        for item in load_historical_claims_from_db(DB_PATH)
+        if item.get("file_hash")
+    }
+
+    with st.status(f"Running: {source_label}...", expanded=True) as status_box:
+        try:
+            docs_to_parse: list[tuple[str, io.BytesIO | Path, str]] = []
+
+            if fetch_fn is not None:
+                st.write("Connecting to Gmail API and downloading PDF receipts...")
+                fetched_paths = fetch_fn()
+                st.write(f"Downloaded {len(fetched_paths)} PDF receipt(s). Starting extraction...")
+                for p in fetched_paths:
+                    docs_to_parse.append((p.name, p, file_sha256(p)))
+            elif file_paths is not None:
+                st.write(f"Scanning {len(file_paths)} local PDF file(s)...")
+                for p in file_paths:
+                    docs_to_parse.append((p.name, p, file_sha256(p)))
+            elif uploaded_files is not None:
+                st.write(f"Reading {len(uploaded_files)} uploaded PDF file(s)...")
+                for up_file in uploaded_files:
+                    raw_bytes = up_file.read()
+                    if len(raw_bytes) > 15 * 1024 * 1024:
+                        st.warning(f"Skipped `{up_file.name}` (exceeds 15MB limit).")
+                        continue
+                    digest = hashlib.sha256(raw_bytes).hexdigest()
+                    docs_to_parse.append((up_file.name, io.BytesIO(raw_bytes), digest))
+
+            total_docs = len(docs_to_parse)
+            parsed_list: list[dict] = []
+
+            if total_docs > 0:
+                progress_bar = st.progress(0.0, text=f"Preparing {total_docs} file(s) using {engine_label}...")
+                cache_hits = 0
+                for idx, (fname, stream_or_path, digest) in enumerate(docs_to_parse, start=1):
+                    if digest in cached_by_hash:
+                        cache_hits += 1
+                        progress_bar.progress(
+                            idx / total_docs,
+                            text=f"Cached {idx}/{total_docs}: {fname}",
+                        )
+                        cached = dict(cached_by_hash[digest])
+                        cached["source_file"] = fname
+                        parsed_list.append(cached)
+                        continue
+
+                    progress_bar.progress(
+                        idx / total_docs,
+                        text=f"Parsing {idx}/{total_docs}: {fname}",
+                    )
+                    doc = extract_from_pdf_stream(stream_or_path, filename=fname, engine_mode=engine_mode)
+                    record = doc.model_dump()
+                    record["source_file"] = fname
+                    record["file_hash"] = digest
+                    parsed_list.append(record)
+                if cache_hits:
+                    st.write(f"Skipped re-extraction for {cache_hits} already-verified file(s) from database cache.")
+                progress_bar.progress(1.0, text=f"Completed {total_docs}/{total_docs} file(s).")
+            else:
+                st.write("No matching PDF receipts found for this selection.")
+
+            elapsed = round(time.perf_counter() - started_at, 2)
+            total_inr = float(sum((r.get("amount_inr", 0.0) for r in parsed_list)))
+
+            saved_to_db = 0
+            if parsed_list:
+                saved_to_db = save_items_to_ledger(
+                    parsed_list,
+                    batch_name=f"web_{date.today().isoformat()}",
+                    db_path=DB_PATH,
+                )
+                st.write(f"Database updated: {saved_to_db} new record(s) saved to `data/claims.db`.")
+
+            st.session_state.processed_items = parsed_list
+            st.session_state.last_run_summary = {
+                "source": source_label,
+                "count": len(parsed_list),
+                "saved_count": saved_to_db,
+                "total_inr": total_inr,
+                "duration": elapsed,
+                "engine": engine_label,
+                "completed_at": current_local_datetime().strftime("%H:%M:%S %Z"),
+            }
+
+            end_lifecycle_run(
+                run_ctx,
+                status="SUCCESS",
+                items_count=len(parsed_list),
+                total_amount_inr=total_inr,
+            )
+
+            status_box.update(
+                label=f"Done: {len(parsed_list)} receipt(s) processed in {elapsed}s",
+                state="complete",
+                expanded=False,
+            )
+            st.toast(f"Done: {len(parsed_list)} receipt(s) processed in {elapsed}s")
+
+        except PermissionError as exc:
+            end_lifecycle_run(run_ctx, status="FAILED", details=str(exc))
+            status_box.update(label="Stopped: Authorization required", state="error", expanded=True)
+            st.warning(str(exc))
+        except Exception as exc:
+            end_lifecycle_run(run_ctx, status="FAILED", details=str(exc))
+            status_box.update(label=f"Failed: {exc}", state="error", expanded=True)
+            st.error(f"Processing error: {exc}")
+
+
+# ==========================================
+# Sidebar: Engine & Services
+# ==========================================
+with st.sidebar:
+    st.markdown("### Settings")
+    st.markdown("**Extraction Engine**")
+    eng_status = check_ollama_status()
+    engine_choice = st.radio(
+        "Parser Selection:",
+        [
+            "Deterministic Rule Engine (Recommended)",
+            "Smart Hybrid (Rules + LLM Fallback)",
+            "Ollama Local LLM",
+        ],
+        index=0,
+        help=(
+            "Rule Engine is instant and 100% deterministic. "
+            "Smart Hybrid runs instant rules first and only calls Ollama if a receipt is unknown. "
+            "Ollama Local LLM runs AI on every uncached receipt."
+        ),
+        label_visibility="collapsed",
+    )
+    if "Smart Hybrid" in engine_choice:
+        selected_engine = "hybrid"
+    elif "Ollama" in engine_choice:
+        selected_engine = "ollama"
+    else:
+        selected_engine = "rule"
+
+    if selected_engine in ("ollama", "hybrid"):
+        if eng_status["available"] and eng_status["has_model"]:
+            st.caption(f"Status: Active (`{eng_status['model']}`)")
+        elif eng_status["available"]:
+            st.caption(f"Warning: Model `{eng_status['model']}` not found.")
+        else:
+            st.caption("Status: Ollama offline (Rule Engine fallback active)")
+    else:
+        st.caption("Status: Deterministic Rule Engine Active")
+
+    st.markdown("---")
+    st.markdown("**Supported Services**")
+    st.caption(
+        "Commute: Uber, Rapido, Ola, Yatri Sathi, inDrive, Snap-E, Infu Rides\n\n"
+        "Broadband: JioFiber, Airtel Xstream, ACT Fibernet, BSNL, Hathway"
+    )
+
+# ==========================================
+# Top Header
+# ==========================================
+c_title, c_badge = st.columns([4, 1])
+with c_title:
+    st.title("Reimbursement Claim Assistant")
+    st.caption("Receipt synchronization, spending analytics, and HR reimbursement packages.")
+with c_badge:
+    st.write("")
+    if is_google_authenticated():
+        st.markdown(
+            '<div style="text-align: right; padding-top: 10px;">'
+            '<span class="status-badge online"><span class="status-dot online"></span>Google Connected</span>'
+            '</div>',
+            unsafe_allow_html=True,
+        )
+    else:
+        st.markdown(
+            '<div style="text-align: right; padding-top: 10px;">'
+            '<span class="status-badge offline"><span class="status-dot offline"></span>Offline Mode</span>'
+            '</div>',
+            unsafe_allow_html=True,
+        )
+
+# ==========================================
+# Navigation Tabs
+# ==========================================
+tab_sync, tab_analytics, tab_reports, tab_logs = st.tabs(
+    [
+        "Sync & Ingestion",
+        "Spending Analytics",
+        "Reimbursement Reports",
+        "Audit Logs",
+    ]
+)
+
+# ----------------------------------------------------
+# TAB 1: Sync & Ingestion
+# ----------------------------------------------------
+with tab_sync:
+    st.markdown("#### Ingestion Source")
+    st.caption("Select a source to discover and parse your receipts. All files process locally.")
+
+    in_sub_google, in_sub_upload, in_sub_local = st.tabs(
+        [
+            "Google Workspace Sync",
+            "Upload Files",
+            "Local Directory",
+        ]
+    )
+
+    # 1. Google Workspace Sync
+    with in_sub_google:
+        if not is_oauth_configured():
+            st.markdown(
+                """
+                <div class="subdued-box">
+                    <div class="subdued-box-title">Google OAuth Setup Required</div>
+                    <div class="subdued-box-desc">
+                        To enable direct Gmail synchronization, place your Google Cloud <code>credentials.json</code>
+                        in the project root directory, or set <code>GOOGLE_CLIENT_ID</code> and <code>GOOGLE_CLIENT_SECRET</code> in <code>.env</code>.
+                        <br><br>
+                        1. Visit Google Cloud Console Credentials.<br>
+                        2. Enable the Gmail API (free, zero billing required).<br>
+                        3. Create a Desktop OAuth Client ID and save the JSON file.
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        elif not is_google_authenticated():
+            start_local_oauth_listener(port=8088)
+            auth_url = build_authorization_url(redirect_uri="http://localhost:8088")
+
+            col_auth_left, col_auth_right = st.columns([3, 2])
+            with col_auth_left:
+                st.markdown(
+                    f"""
+                    <div class="subdued-box">
+                        <div class="subdued-box-title">Connect Google Account</div>
+                        <div class="subdued-box-desc">
+                            Authorize read-only access to query receipt attachments in your inbox.
+                            Credentials and tokens are encrypted locally on this machine.
+                        </div>
+                        <div style="margin-top: 16px;">
+                            <a href="{auth_url}" target="_blank" style="display: inline-block; background: #2563eb; color: #ffffff; padding: 10px 20px; border-radius: 6px; text-decoration: none; font-size: 14px; font-weight: 500;">
+                                Sign in with Google
+                            </a>
+                        </div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+                if st.button("Check Connection Status", key="btn_check_oauth"):
+                    if is_google_authenticated():
+                        st.success("Google Account successfully connected.")
+                        st.rerun()
+                    else:
+                        last_st = get_oauth_last_status()
+                        if last_st and not last_st[0]:
+                            st.error(last_st[1])
+                        else:
+                            st.info("Waiting for approval in browser. Complete sign-in and click Check Connection Status.")
+
+            with col_auth_right:
+                st.markdown(
+                    """
+                    <div class="subdued-box">
+                        <div class="subdued-box-title">Security & Scope</div>
+                        <div class="subdued-box-desc">
+                            • Local Storage: Tokens stored in local token.json<br>
+                            • Read-Only: Scope restricted to gmail.readonly<br>
+                            • Targeted: Queries PDF invoices from ride and utility providers<br>
+                            • Zero Passwords: Pure OAuth 2.0 PKCE flow
+                        </div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+
+            with st.expander("Manual Authorization Code Fallback"):
+                manual_in = st.text_input("Paste callback URL or code:", placeholder="http://localhost:8088/?code=4/0A...")
+                if st.button("Submit Code"):
+                    if manual_in.strip():
+                        ok, msg = exchange_code_for_token(manual_in.strip())
+                        if ok:
+                            st.success(msg)
+                            st.rerun()
+                        else:
+                            st.error(msg)
+        else:
+            # Connected State
+            st.markdown(
+                """
+                <div class="subdued-box">
+                    <div style="display: flex; justify-content: space-between; align-items: center;">
+                        <div>
+                            <div class="subdued-box-title">Google Account: Connected</div>
+                            <div class="subdued-box-desc">Ready to query inbox for commute receipts and broadband bills.</div>
+                        </div>
+                        <span class="status-badge online"><span class="status-dot online"></span>Active</span>
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+            c_win, c_act, c_disc = st.columns([2, 1, 1])
+            with c_win:
+                oa_preset = st.selectbox(
+                    "Search Window:",
+                    [
+                        "Current Month (November 2026)",
+                        "Last 15 Days",
+                        "Last 30 Days",
+                        "Last 60 Days",
+                        "Today Only",
+                    ],
+                    key="oa_preset_win",
+                )
+            with c_act:
+                st.write("")
+                st.write("")
+                btn_sync_gmail = st.button("Sync Invoices", type="primary", key="btn_sync_gmail")
+            with c_disc:
+                st.write("")
+                st.write("")
+                if st.button("Disconnect", key="btn_disc_oauth"):
+                    revoke_oauth_access()
+                    st.info("Google Account disconnected.")
+                    st.rerun()
+
+            if btn_sync_gmail:
+                now_dt = datetime.now()
+                if "Current Month" in oa_preset:
+                    start_fetch = datetime(now_dt.year, now_dt.month, 1)
+                elif "Last 15 Days" in oa_preset:
+                    start_fetch = now_dt - timedelta(days=15)
+                elif "Last 30 Days" in oa_preset:
+                    start_fetch = now_dt - timedelta(days=30)
+                elif "Last 60 Days" in oa_preset:
+                    start_fetch = now_dt - timedelta(days=60)
+                else:
+                    start_fetch = datetime(now_dt.year, now_dt.month, now_dt.day)
+
+                invoices_sync_dir = OUTPUT_DIR / f"sync_oauth_{date.today().isoformat()}" / "invoices"
+                run_ingestion_pipeline(
+                    source_label=f"Gmail Sync ({oa_preset})",
+                    run_action=f"WEB_GMAIL_SYNC_{oa_preset.replace(' ', '_')}",
+                    engine_mode=selected_engine,
+                    fetch_fn=lambda: fetch_gmail_oauth_pdfs(
+                        start_date=start_fetch,
+                        end_date=now_dt,
+                        out_dir=invoices_sync_dir,
+                    ),
+                )
+
+    # 2. Upload Files
+    with in_sub_upload:
+        uploaded_files = st.file_uploader(
+            "Select receipt PDFs to parse:",
+            type=["pdf"],
+            accept_multiple_files=True,
+            key="uploader_drop",
+            label_visibility="collapsed",
+        )
+        if uploaded_files:
+            if st.button("Process Uploads", type="primary"):
+                run_ingestion_pipeline(
+                    source_label=f"Uploaded Files ({len(uploaded_files)})",
+                    run_action=f"WEB_UPLOAD_{len(uploaded_files)}_FILES",
+                    engine_mode=selected_engine,
+                    uploaded_files=uploaded_files,
+                )
+
+    # 3. Local Directory
+    with in_sub_local:
+        local_pdfs = sorted(DATA_DIR.glob("*.pdf"))
+        st.write(f"Found {len(local_pdfs)} PDF files in local `{DATA_DIR.name}/` folder.")
+        if st.button("Process Local Files", type="primary" if local_pdfs else "secondary"):
+            run_ingestion_pipeline(
+                source_label=f"Local Directory ({len(local_pdfs)} files)",
+                run_action="WEB_SCAN_LOCAL_DATA",
+                engine_mode=selected_engine,
+                file_paths=local_pdfs,
+            )
+
+    # Persistent Run Status & Clear Batch Control
+    if st.session_state.last_run_summary or st.session_state.processed_items:
+        st.markdown("---")
+        c_stat_msg, c_stat_clr = st.columns([4, 1])
+        with c_stat_msg:
+            summary = st.session_state.last_run_summary
+            if summary:
+                st.markdown(
+                    f"""
+                    <div class="subdued-box" style="margin-bottom: 0;">
+                        <div style="display: flex; justify-content: space-between; align-items: center;">
+                            <div>
+                                <div class="subdued-box-title">
+                                    <span class="status-dot online" style="margin-right: 6px;"></span>
+                                    Done — {summary['source']}
+                                </div>
+                                <div class="subdued-box-desc">
+                                    Processed <strong>{summary['count']}</strong> receipt(s) (Total: ₹{summary['total_inr']:,.2f}) in <strong>{summary['duration']}s</strong> using {summary['engine']} at {summary['completed_at']}.
+                                </div>
+                            </div>
+                            <span class="status-badge online">Complete</span>
+                        </div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+            else:
+                st.caption(f"{len(st.session_state.processed_items)} items active in current session.")
+        with c_stat_clr:
+            st.write("")
+            if st.button("Clear Session", key="btn_clear_batch"):
+                st.session_state.processed_items = []
+                st.session_state.last_run_summary = None
+                st.rerun()
+
+        skipped_items = [
+            r for r in st.session_state.processed_items
+            if float(r.get("amount_inr") or 0.0) <= 0.0 or not r.get("claim_date")
+        ]
+        if skipped_items:
+            with st.expander(f"Needs Review / Skipped ({len(skipped_items)} file(s))"):
+                st.caption("These PDFs had ₹0.00 amount or no detectable date, so they were excluded from totals and database commits.")
+                skip_rows = [
+                    {
+                        "File": r.get("source_file", "-"),
+                        "Provider": r.get("provider", "-"),
+                        "Date": r.get("claim_date") or "Missing",
+                        "Amount (INR)": r.get("amount_inr", 0.0),
+                    }
+                    for r in skipped_items
+                ]
+                st.dataframe(pd.DataFrame(skip_rows), width="stretch", hide_index=True)
+
+# ----------------------------------------------------
+# TAB 2: Spending Analytics
+# ----------------------------------------------------
+with tab_analytics:
+    st.markdown("#### Spending Analytics")
+    st.caption("Expenditure breakdown across commute providers and broadband recharges.")
+
+    historical_items = load_historical_claims_from_db()
+    current_items = st.session_state.processed_items
+
+    if not current_items and not historical_items:
+        st.info("No receipts found. Use the Sync tab to upload receipts or connect Google Workspace.")
+    else:
+        c_src_toggle, c_save_ledger = st.columns([3, 2])
+        with c_src_toggle:
+            data_source = st.radio(
+                "Data Source:",
+                [
+                    f"Current Ingestion Batch ({len(current_items)} items)" if current_items else "Current Ingestion Batch (0 items)",
+                    f"All-Time Database History ({len(historical_items)} items)",
+                ],
+                index=0 if current_items else 1,
+                horizontal=True,
+                label_visibility="collapsed",
+            )
+
+        items_for_analysis = current_items if "Current Ingestion Batch" in data_source else historical_items
+
+        if "Current Ingestion Batch" in data_source and current_items:
+            with c_save_ledger:
+                st.write("")
+                if st.button("Save Batch to Database"):
+                    saved_n = save_items_to_ledger(current_items, batch_name=f"batch_{date.today().isoformat()}")
+                    st.success(f"Committed {saved_n} item(s) to database (`data/claims.db`).")
+
+        if not items_for_analysis:
+            st.warning("No records found in the selected view.")
+        else:
+            records = []
+            for item in items_for_analysis:
+                raw_amt = item.get("amount_inr")
+                try:
+                    amt = float(raw_amt) if raw_amt is not None else 0.0
+                except Exception:
+                    amt = 0.0
+
+                if amt <= 0.0:
+                    continue
+
+                d_str = item.get("date") or item.get("claim_date") or ""
+                month_str = d_str[:7] if len(d_str) >= 7 else "Unknown"
+
+                gstin = item.get("gstin")
+                has_gstin = bool(gstin and str(gstin).strip() not in ("-", "None", ""))
+
+                records.append(
+                    {
+                        "Date": d_str,
+                        "Month": month_str,
+                        "Category": str(item.get("category", "commute")).title(),
+                        "Provider": str(item.get("provider", "Unknown")),
+                        "Amount": amt,
+                        "Invoice_ID": item.get("invoice_id") or "-",
+                        "Has_GSTIN": has_gstin,
+                        "Source_File": item.get("source_file", "-"),
+                    }
+                )
+
+            df_spend = pd.DataFrame(records)
+
+            if df_spend.empty:
+                st.warning("No positive amounts found in records.")
+            else:
+                total_spent = df_spend["Amount"].sum()
+                commute_spent = df_spend[df_spend["Category"] == "Commute"]["Amount"].sum()
+                broadband_spent = df_spend[df_spend["Category"] == "Broadband"]["Amount"].sum()
+                reimbursable_gst = df_spend[df_spend["Has_GSTIN"]]["Amount"].sum()
+                personal_pocket = total_spent - reimbursable_gst
+
+                k1, k2, k3, k4 = st.columns(4)
+                with k1:
+                    st.markdown(
+                        f"""
+                        <div class="metric-card">
+                            <div class="metric-header">Total Spend</div>
+                            <div class="metric-val">₹{total_spent:,.2f}</div>
+                            <div class="metric-sub">{len(df_spend)} total records</div>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+                with k2:
+                    st.markdown(
+                        f"""
+                        <div class="metric-card">
+                            <div class="metric-header">Commute</div>
+                            <div class="metric-val">₹{commute_spent:,.2f}</div>
+                            <div class="metric-sub">{len(df_spend[df_spend['Category'] == 'Commute'])} rides</div>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+                with k3:
+                    st.markdown(
+                        f"""
+                        <div class="metric-card">
+                            <div class="metric-header">Broadband</div>
+                            <div class="metric-val">₹{broadband_spent:,.2f}</div>
+                            <div class="metric-sub">{len(df_spend[df_spend['Category'] == 'Broadband'])} recharges</div>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+                with k4:
+                    st.markdown(
+                        f"""
+                        <div class="metric-card">
+                            <div class="metric-header">Tax Invoice (GST)</div>
+                            <div class="metric-val">₹{reimbursable_gst:,.2f}</div>
+                            <div class="metric-sub">₹{personal_pocket:,.2f} passenger receipts</div>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+
+                st.write("")
+                st.markdown("---")
+
+                # Charts
+                c_ch1, c_ch2 = st.columns([3, 2])
+                with c_ch1:
+                    st.markdown("##### Monthly Expenditure Trend")
+                    piv_month = df_spend.pivot_table(
+                        index="Month",
+                        columns="Category",
+                        values="Amount",
+                        aggfunc="sum",
+                        fill_value=0.0,
+                    ).sort_index()
+                    st.bar_chart(piv_month)
+
+                with c_ch2:
+                    st.markdown("##### Spending by Provider")
+                    prov_summary = (
+                        df_spend.groupby("Provider")["Amount"]
+                        .sum()
+                        .sort_values(ascending=False)
+                    )
+                    st.bar_chart(prov_summary)
+
+                # Monthly Table
+                st.markdown("---")
+                st.markdown("##### Monthly Breakdown")
+                month_summary = (
+                    df_spend.groupby("Month")
+                    .agg(
+                        Total_Spend=("Amount", "sum"),
+                        Commute_Spend=("Amount", lambda s: s[df_spend.loc[s.index, "Category"] == "Commute"].sum()),
+                        Broadband_Spend=("Amount", lambda s: s[df_spend.loc[s.index, "Category"] == "Broadband"].sum()),
+                        Rides_Count=("Amount", lambda s: (df_spend.loc[s.index, "Category"] == "Commute").sum()),
+                        Bills_Count=("Amount", lambda s: (df_spend.loc[s.index, "Category"] == "Broadband").sum()),
+                    )
+                    .reset_index()
+                    .sort_values("Month", ascending=False)
+                )
+
+                formatted_month_summary = month_summary.copy()
+                formatted_month_summary["Total (INR)"] = formatted_month_summary["Total_Spend"].map("₹{:,.2f}".format)
+                formatted_month_summary["Commute (INR)"] = formatted_month_summary["Commute_Spend"].map("₹{:,.2f}".format)
+                formatted_month_summary["Broadband (INR)"] = formatted_month_summary["Broadband_Spend"].map("₹{:,.2f}".format)
+                formatted_month_summary["Rides"] = formatted_month_summary["Rides_Count"]
+                formatted_month_summary["Invoices"] = formatted_month_summary["Bills_Count"]
+
+                st.dataframe(
+                    formatted_month_summary[["Month", "Total (INR)", "Commute (INR)", "Broadband (INR)", "Rides", "Invoices"]],
+                    width="stretch",
+                    hide_index=True,
+                )
+
+                # Transaction Detail Filter
+                st.markdown("##### Transaction Details")
+                c_f_mo, c_f_cat = st.columns(2)
+                with c_f_mo:
+                    avail_months = ["All Months"] + sorted(list(df_spend["Month"].unique()), reverse=True)
+                    sel_mo = st.selectbox("Filter Month:", avail_months)
+                with c_f_cat:
+                    sel_cat = st.selectbox("Filter Category:", ["All Categories", "Commute Only", "Broadband Only"])
+
+                df_filtered = df_spend.copy()
+                if sel_mo != "All Months":
+                    df_filtered = df_filtered[df_filtered["Month"] == sel_mo]
+                if sel_cat == "Commute Only":
+                    df_filtered = df_filtered[df_filtered["Category"] == "Commute"]
+                elif sel_cat == "Broadband Only":
+                    df_filtered = df_filtered[df_filtered["Category"] == "Broadband"]
+
+                display_df = df_filtered.copy()
+                display_df["Amount (INR)"] = display_df["Amount"].map("₹{:,.2f}".format)
+                display_df["Tax Status"] = display_df["Has_GSTIN"].map(lambda x: "GST Invoice" if x else "Passenger Ticket")
+
+                st.dataframe(
+                    display_df[["Date", "Category", "Provider", "Invoice_ID", "Amount (INR)", "Tax Status", "Source_File"]],
+                    width="stretch",
+                    hide_index=True,
+                )
+
+# ----------------------------------------------------
+# TAB 3: Reimbursement Reports
+# ----------------------------------------------------
+with tab_reports:
+    st.markdown("#### Reimbursement Reports")
+    st.caption("Generate formal Excel (.xlsx) and CSV reports formatted for corporate finance submission.")
+
+    items_to_export = st.session_state.processed_items or load_historical_claims_from_db()
+
+    if not items_to_export:
+        st.info("No claims currently loaded. Ingest receipts or connect Google Workspace.")
+    else:
+        c_exp_l, c_exp_r = st.columns([3, 1])
+        with c_exp_l:
+            rep_period = st.selectbox(
+                "Report Period:",
+                ["All Dates", "Current Month", "Last 15 Days", "Last 30 Days", "Custom Date Range"],
+                key="rep_period_select",
+            )
+        with c_exp_r:
+            st.write("")
+            st.write("")
+            mask_opt = st.checkbox(
+                "Mask Account IDs",
+                value=False,
+                help="Masks broadband account numbers in export (e.g. 29********23) for privacy.",
+            )
+
+        today_d = date.today()
+        if rep_period == "Current Month":
+            start_dt = date(today_d.year, today_d.month, 1)
+            end_dt = today_d
+        elif rep_period == "Last 15 Days":
+            start_dt = today_d - timedelta(days=14)
+            end_dt = today_d
+        elif rep_period == "Last 30 Days":
+            start_dt = today_d - timedelta(days=29)
+            end_dt = today_d
+        elif rep_period == "Custom Date Range":
+            c_d1, c_d2 = st.columns(2)
+            with c_d1:
+                start_dt = st.date_input("Start Date:", value=date(today_d.year, today_d.month, 1), key="rep_start_d")
+            with c_d2:
+                end_dt = st.date_input("End Date:", value=today_d, key="rep_end_d")
+        else:
+            start_dt = date(2020, 1, 1)
+            end_dt = date(2030, 12, 31)
+
+        verified = filter_and_dedupe_claims(
+            items_to_export,
+            start_date=start_dt,
+            end_date=end_dt,
+            mask_account=mask_opt,
+        )
+
+        if not verified:
+            st.warning("No valid claims found.")
+        else:
+            out_folder = OUTPUT_DIR / f"claim_{date.today().isoformat()}"
+            csv_file, xlsx_file = write_claim_reports(verified, start_dt, end_dt, out_folder)
+
+            total_amt = sum((r["amount_decimal"] for r in verified), Decimal("0.00"))
+            commute_sub = sum((r["amount_decimal"] for r in verified if r["category"] == "commute"), Decimal("0.00"))
+            broadband_sub = sum((r["amount_decimal"] for r in verified if r["category"] == "broadband"), Decimal("0.00"))
+            gst_sub = sum(
+                (
+                    (r["cgst_decimal"] or Decimal("0.00"))
+                    + (r["sgst_decimal"] or Decimal("0.00"))
+                    + (r["igst_decimal"] or Decimal("0.00"))
+                )
+                for r in verified
+            )
+
+            # Summary metrics
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Total Claimable", f"₹{total_amt:,.2f}", f"{len(verified)} verified bills")
+            m2.metric("Commute Total", f"₹{commute_sub:,.2f}")
+            m3.metric("Broadband Total", f"₹{broadband_sub:,.2f}")
+            m4.metric("GST Eligible (ITC)", f"₹{gst_sub:,.2f}")
+
+            st.write("")
+            with xlsx_file.open("rb") as f:
+                xlsx_bytes = f.read()
+
+            d1, d2 = st.columns([2, 2])
+            with d1:
+                st.download_button(
+                    label="Download Excel Report (.xlsx)",
+                    data=xlsx_bytes,
+                    file_name=f"Reimbursement_Claim_{date.today().isoformat()}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    type="primary",
+                )
+            with d2:
+                with csv_file.open("rb") as f_csv:
+                    csv_bytes = f_csv.read()
+                st.download_button(
+                    label="Download Summary CSV (.csv)",
+                    data=csv_bytes,
+                    file_name=f"Reimbursement_Claim_{date.today().isoformat()}.csv",
+                    mime="text/csv",
+                )
+
+            st.markdown("---")
+            st.markdown("##### Verified Claim Items")
+            table_rows = [
+                {
+                    "Date": r["date"],
+                    "Category": r["category"].title(),
+                    "Provider": r["provider"],
+                    "Invoice / Ride ID": r["invoice_id"],
+                    "GSTIN": r["gstin"],
+                    "Amount (INR)": f"₹{r['amount_decimal']:.2f}",
+                    "Source PDF": r["source_file"],
+                }
+                for r in verified
+            ]
+            st.dataframe(pd.DataFrame(table_rows), width="stretch", hide_index=True)
+
+            missing_gstin = [r for r in verified if r["gstin"] == "-"]
+            if missing_gstin:
+                st.caption(
+                    f"Note: {len(missing_gstin)} passenger receipt(s) (e.g. Rapido auto/cab receipts) do not carry a GSTIN. "
+                    "These are official passenger travel vouchers compliant with standard reimbursement guidelines."
+                )
+
+# ----------------------------------------------------
+# TAB 4: Audit Logs
+# ----------------------------------------------------
+with tab_logs:
+    st.markdown("#### Audit & Execution Logs")
+    st.caption("Execution lifecycles, user context, host runtime, and module logs.")
+
+    recent_runs = get_recent_lifecycle_runs(limit=25)
+    if recent_runs:
+        st.markdown("##### Recent Runs")
+        run_table_rows = []
+        for r in recent_runs:
+            status_text = "Success" if r.get("status") == "SUCCESS" else "Failed"
+            run_table_rows.append(
+                {
+                    "Status": status_text,
+                    "Start Time": r.get("start_time", "-"),
+                    "Action": r.get("action", "-"),
+                    "Source": r.get("source", "-"),
+                    "User": r.get("user", "-"),
+                    "Duration": f"{r.get('duration_seconds', 0):.2f}s",
+                    "Items": r.get("items_count", 0),
+                    "Amount (INR)": f"₹{r.get('total_amount_inr', 0.0):,.2f}",
+                    "Run ID": r.get("run_id", "-"),
+                }
+            )
+        st.dataframe(pd.DataFrame(run_table_rows), width="stretch", hide_index=True)
+    else:
+        st.caption("No execution runs recorded yet.")
+
+    st.markdown("---")
+    st.markdown("##### Module Log Viewer")
+    c_log_mod, c_log_lines, c_log_btn = st.columns([2, 1, 1])
+    with c_log_mod:
+        selected_mod = st.selectbox(
+            "Module:",
+            [
+                ("audit", "audit.log — Full Lifecycle Audit"),
+                ("main", "main.log — CLI & Core Processing"),
+                ("dashboard", "dashboard.log — Dashboard"),
+                ("extractor", "extractor.log — Extraction & Guardrails"),
+                ("gmail_oauth", "gmail_oauth.log — Google API"),
+                ("ledger", "ledger.log — SQLite Ledger"),
+            ],
+            format_func=lambda x: x[1],
+            key="log_viewer_module_v3",
+        )
+    with c_log_lines:
+        line_count = st.number_input("Max lines:", min_value=20, max_value=500, value=100, step=20)
+    with c_log_btn:
+        st.write("")
+        st.write("")
+        st.button("Refresh", key="btn_refresh_log_v3")
+
+    mod_key = selected_mod[0]
+    log_content = read_module_log(mod_key, max_lines=int(line_count))
+    st.code(log_content, language="log")

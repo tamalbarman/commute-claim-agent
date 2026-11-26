@@ -1,0 +1,7 @@
+{
+  "cycles": {
+    "first-half": { "start_day": 1, "end_day": 15, "suggested_claim_day": 13 },
+    "second-half": { "start_day": 16, "end_day": 31, "suggested_claim_day": 27 }
+  },
+  "default_output_dir": "claims"
+}

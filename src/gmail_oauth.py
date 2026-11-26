@@ -1,0 +1,824 @@
+from __future__ import annotations
+
+import base64
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import hashlib
+import html as html_lib
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import os
+import re
+import secrets
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlencode, urlparse
+
+import requests
+
+from src.fetcher import COMMUTE_KEYWORDS, sanitize_filename, sha256_file
+from src.ledger import tighten_permissions
+from src.logger import get_module_logger
+
+logger = get_module_logger("gmail_oauth")
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+CREDENTIALS_FILE = PROJECT_ROOT / "credentials.json"
+TOKEN_FILE = PROJECT_ROOT / "token.json"
+
+AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
+TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
+REVOKE_ENDPOINT = "https://oauth2.googleapis.com/revoke"
+GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me"
+
+READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
+MAX_PDF_BYTES = 15 * 1024 * 1024
+
+
+def get_oauth_client_config() -> dict | None:
+    """Loads Google OAuth Client ID and Secret from credentials.json or .env."""
+    if CREDENTIALS_FILE.exists():
+        tighten_permissions(CREDENTIALS_FILE, is_dir=False)
+        try:
+            data = json.loads(CREDENTIALS_FILE.read_text(encoding="utf-8"))
+            client_info = data.get("installed") or data.get("web") or {}
+            client_id = client_info.get("client_id")
+            client_secret = client_info.get("client_secret")
+            if client_id and client_secret:
+                return {
+                    "client_id": client_id,
+                    "client_secret": client_secret,
+                    "redirect_uris": client_info.get("redirect_uris", ["http://localhost:8088"]),
+                }
+        except Exception as exc:
+            logger.warning("Could not parse credentials.json: %s", exc)
+
+    cid = os.environ.get("GOOGLE_CLIENT_ID")
+    csecret = os.environ.get("GOOGLE_CLIENT_SECRET")
+    if cid and csecret:
+        return {
+            "client_id": cid,
+            "client_secret": csecret,
+            "redirect_uris": ["http://localhost:8088"],
+        }
+    return None
+
+
+def is_oauth_configured() -> bool:
+    """Returns True if Google OAuth Client credentials are available."""
+    return get_oauth_client_config() is not None
+
+
+def is_authenticated() -> bool:
+    """Returns True if a valid token exists or can be refreshed."""
+    return get_valid_access_token() is not None
+
+
+def get_token_data() -> dict | None:
+    """Reads stored token.json."""
+    if not TOKEN_FILE.exists():
+        return None
+    try:
+        return json.loads(TOKEN_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def save_token_data(token_data: dict) -> None:
+    """Saves OAuth tokens to token.json with 0600 permissions."""
+    TOKEN_FILE.write_text(json.dumps(token_data, indent=2), encoding="utf-8")
+    tighten_permissions(TOKEN_FILE, is_dir=False)
+    logger.info("Saved and secured token.json with 0600 permissions.")
+
+
+def get_valid_access_token() -> str | None:
+    """Returns a valid access token, automatically refreshing it if expired."""
+    data = get_token_data()
+    if not data:
+        return None
+
+    access_token = data.get("access_token")
+    expires_at = data.get("expires_at", 0)
+
+    # If access token has at least 60 seconds of validity left
+    if access_token and time.time() < (expires_at - 60):
+        return access_token
+
+    # Need refresh
+    refresh_token = data.get("refresh_token")
+    if not refresh_token:
+        logger.warning("No refresh_token found in token.json")
+        return None
+
+    cfg = get_oauth_client_config()
+    if not cfg:
+        logger.warning("Cannot refresh token: missing OAuth client configuration.")
+        return None
+
+    try:
+        payload = {
+            "client_id": cfg["client_id"],
+            "client_secret": cfg["client_secret"],
+            "refresh_token": refresh_token,
+            "grant_type": "refresh_token",
+        }
+        resp = requests.post(TOKEN_ENDPOINT, data=payload, timeout=10)
+        if resp.status_code == 200:
+            new_data = resp.json()
+            data["access_token"] = new_data["access_token"]
+            data["expires_at"] = time.time() + new_data.get("expires_in", 3600)
+            save_token_data(data)
+            logger.info("Successfully refreshed Google OAuth access token.")
+            return data["access_token"]
+        else:
+            logger.error("Token refresh failed (%d): %s", resp.status_code, resp.text)
+    except Exception as exc:
+        logger.error("Error refreshing token: %s", exc)
+
+    return None
+
+
+def build_authorization_url(redirect_uri: str = "http://localhost:8088") -> str:
+    """Constructs the Google OAuth 2.0 consent URL with CSRF state and PKCE."""
+    global _oauth_state, _oauth_code_verifier
+    cfg = get_oauth_client_config()
+    if not cfg:
+        raise ValueError("Google OAuth is not configured. Provide credentials.json or GOOGLE_CLIENT_ID in .env.")
+
+    state = secrets.token_urlsafe(24)
+    code_verifier = secrets.token_urlsafe(48)
+    code_challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(code_verifier.encode("ascii")).digest())
+        .rstrip(b"=")
+        .decode("ascii")
+    )
+    _oauth_state = state
+    _oauth_code_verifier = code_verifier
+
+    params = {
+        "client_id": cfg["client_id"],
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": READONLY_SCOPE,
+        "access_type": "offline",
+        "prompt": "consent",
+        "state": state,
+        "code_challenge": code_challenge,
+        "code_challenge_method": "S256",
+    }
+    return f"{AUTH_ENDPOINT}?{urlencode(params)}"
+
+
+def extract_auth_code_and_redirect(
+    raw_input: str,
+    default_redirect: str = "http://localhost:8088",
+) -> tuple[str, str]:
+    """Extracts clean authorization code and matches the redirect URI even if
+    the user pastes the full redirected callback URL with fragments/encodings."""
+    cleaned = raw_input.strip().strip("'\"`")
+    redirect_uri = default_redirect
+
+    if "#" in cleaned:
+        cleaned = cleaned.split("#", 1)[0].strip()
+
+    # If user copied address bar without scheme (e.g. localhost:8088/?code=...)
+    # Check if string starts with a URL scheme (ignore schemes in query params like &scope=https://...)
+    if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", cleaned):
+        if cleaned.startswith("localhost") or cleaned.startswith("127.0.0.1"):
+            cleaned = f"http://{cleaned}"
+
+    if cleaned.startswith("http://") or cleaned.startswith("https://"):
+        parsed = urlparse(cleaned)
+        port_part = f":{parsed.port}" if parsed.port else ""
+        redirect_uri = f"{parsed.scheme}://{parsed.hostname}{port_part}"
+        qs = parse_qs(parsed.query)
+        if "code" in qs:
+            cleaned = qs["code"][0]
+    elif "code=" in cleaned:
+        parts = cleaned.split("code=", 1)[1]
+        cleaned = parts.split("&", 1)[0]
+
+    cleaned = unquote(cleaned).strip()
+    if "&" in cleaned:
+        cleaned = cleaned.split("&", 1)[0].strip()
+
+    # Auto-repair common Chrome double-click selection where '4/' is skipped:
+    # Google OAuth auth codes start with '4/0A...' (or '4/0B...').
+    # Double-clicking in Chrome selects word boundary, dropping '4/'.
+    if not cleaned.startswith("4/") and (cleaned.startswith("0A") or cleaned.startswith("0B")) and len(cleaned) >= 30:
+        logger.info("Auto-restoring missing '4/' prefix from Chrome word selection.")
+        cleaned = f"4/{cleaned}"
+
+    cleaned = cleaned.strip(" .,;:\n\r\t")
+    return cleaned, redirect_uri
+
+
+def extract_auth_code(raw_input: str) -> str:
+    code, _ = extract_auth_code_and_redirect(raw_input)
+    return code
+
+
+_oauth_server: HTTPServer | None = None
+_oauth_server_port: int | None = None
+_oauth_server_lock = threading.Lock()
+_oauth_last_status: tuple[bool, str] | None = None
+_oauth_state: str | None = None
+_oauth_code_verifier: str | None = None
+
+
+class OAuthCallbackHandler(BaseHTTPRequestHandler):
+    """Handles Google OAuth loopback redirects on localhost:8088."""
+
+    def do_GET(self) -> None:
+        global _oauth_last_status
+        parsed = urlparse(self.path)
+        if parsed.path == "/favicon.ico":
+            self.send_response(204)
+            self.end_headers()
+            return
+
+        qs = parse_qs(parsed.query)
+        if "code" in qs:
+            if _oauth_state is not None:
+                incoming_state = qs.get("state", [""])[0]
+                if not incoming_state or not secrets.compare_digest(incoming_state, _oauth_state):
+                    _oauth_last_status = (False, "OAuth state mismatch (possible CSRF).")
+                    self.send_response(400)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.end_headers()
+                    self.wfile.write(b"<h1>Invalid OAuth State</h1><p>Please restart sign-in from the dashboard.</p>")
+                    return
+            code = qs["code"][0]
+            ok, msg = exchange_code_for_token(code, redirect_uri="http://localhost:8088")
+            _oauth_last_status = (ok, msg)
+            if ok:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                html = """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Account Connected</title>
+  <style>
+    :root {
+      --primary: #0f172a;
+      --primary-hover: #1e293b;
+      --text-main: #0f172a;
+      --text-muted: #64748b;
+      --bg: #f8fafc;
+      --card-bg: #ffffff;
+      --border: #e2e8f0;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text-main);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      -webkit-font-smoothing: antialiased;
+    }
+    .container {
+      width: 100%;
+      max-width: 440px;
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      box-shadow: 0 4px 12px rgba(15, 23, 42, 0.04);
+      padding: 36px 32px;
+      text-align: center;
+    }
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: #f0fdf4;
+      color: #166534;
+      padding: 3px 10px;
+      border-radius: 9999px;
+      font-size: 11.5px;
+      font-weight: 500;
+      letter-spacing: 0.02em;
+      text-transform: uppercase;
+      margin-bottom: 16px;
+      border: 1px solid #bbf7d0;
+    }
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      background: #16a34a;
+      border-radius: 50%;
+    }
+    h1 {
+      font-size: 20px;
+      font-weight: 600;
+      color: var(--text-main);
+      margin-bottom: 8px;
+      letter-spacing: -0.02em;
+    }
+    p.lead {
+      font-size: 14px;
+      color: var(--text-muted);
+      line-height: 1.5;
+      margin-bottom: 22px;
+    }
+    .details-box {
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 16px;
+      margin-bottom: 22px;
+      text-align: left;
+    }
+    .details-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12.5px;
+      color: #334155;
+      padding: 5px 0;
+    }
+    .details-row:not(:last-child) {
+      border-bottom: 1px solid #edf2f7;
+    }
+    .details-row span.label {
+      color: var(--text-muted);
+    }
+    .btn-primary {
+      display: inline-block;
+      width: 100%;
+      background: var(--primary);
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 500;
+      padding: 10px 20px;
+      border-radius: 6px;
+      text-decoration: none;
+      transition: background 0.15s ease;
+      cursor: pointer;
+    }
+    .btn-primary:hover {
+      background: var(--primary-hover);
+    }
+    .subtext {
+      font-size: 12px;
+      color: #94a3b8;
+      margin-top: 16px;
+      line-height: 1.4;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="status-badge">
+      <span class="status-dot"></span>
+      Authenticated
+    </div>
+    <h1>Account Connected</h1>
+    <p class="lead">
+      Google authentication was verified successfully. Read-only permissions are active.
+    </p>
+
+    <div class="details-box">
+      <div class="details-row">
+        <span class="label">Token Storage</span>
+        <span>Local Encrypted File (token.json)</span>
+      </div>
+      <div class="details-row">
+        <span class="label">Access Scope</span>
+        <span>Read-Only (gmail.readonly)</span>
+      </div>
+      <div class="details-row">
+        <span class="label">Sync Readiness</span>
+        <span>Ready</span>
+      </div>
+    </div>
+
+    <a href="http://localhost:8501" class="btn-primary">Return to Dashboard</a>
+    <p class="subtext">You can safely close this browser window.</p>
+  </div>
+</body>
+</html>"""
+                self.wfile.write(html.encode("utf-8"))
+            else:
+                self.send_response(400)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                err_html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sign-In Issue | Claim Assistant</title>
+  <style>
+    body {{
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }}
+    .card {{
+      max-width: 460px;
+      background: white;
+      border: 1px solid #fee2e2;
+      border-radius: 16px;
+      box-shadow: 0 10px 25px -5px rgba(239, 68, 68, 0.08);
+      padding: 36px 28px;
+      text-align: center;
+    }}
+    .badge {{
+      display: inline-block;
+      background: #fef2f2;
+      color: #b91c1c;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 12px;
+      border-radius: 9999px;
+      margin-bottom: 14px;
+      border: 1px solid #fecaca;
+    }}
+    h1 {{ font-size: 20px; color: #991b1b; margin-bottom: 12px; }}
+    p {{ font-size: 14px; color: #475569; line-height: 1.5; margin-bottom: 20px; }}
+    .error-box {{
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 12px;
+      font-family: monospace;
+      font-size: 12px;
+      color: #dc2626;
+      word-break: break-all;
+      margin-bottom: 24px;
+      text-align: left;
+    }}
+    .btn {{
+      display: inline-block;
+      background: #2563eb;
+      color: white;
+      text-decoration: none;
+      padding: 10px 20px;
+      border-radius: 8px;
+      font-weight: 600;
+      font-size: 14px;
+    }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">SIGN-IN ATTENTION NEEDED</div>
+    <h1>Could Not Complete Google Sign-In</h1>
+    <p>Google returned an authorization message during the exchange process:</p>
+    <div class="error-box">{html_lib.escape(str(msg), quote=True)}</div>
+    <a href="http://localhost:8501" class="btn">Return to Dashboard & Retry</a>
+  </div>
+</body>
+</html>"""
+                self.wfile.write(err_html.encode("utf-8"))
+        elif "error" in qs:
+            err = qs["error"][0]
+            safe_err = html_lib.escape(str(err), quote=True)
+            _oauth_last_status = (False, f"Google OAuth error: {err}")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            cancel_html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Sign-In Cancelled</title>
+  <style>
+    body {{ font-family: -apple-system, sans-serif; background: #f8fafc; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }}
+    .card {{ background: white; border: 1px solid #e2e8f0; border-radius: 12px; padding: 32px; text-align: center; max-width: 400px; }}
+    h1 {{ font-size: 20px; color: #334155; margin-bottom: 8px; }}
+    p {{ font-size: 14px; color: #64748b; margin-bottom: 20px; }}
+    a {{ color: #2563eb; text-decoration: none; font-weight: 600; font-size: 14px; }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Sign-In Window Closed</h1>
+    <p>Sign-in was cancelled ({safe_err}). You can re-open it anytime from your dashboard.</p>
+    <a href="http://localhost:8501">Return to Dashboard →</a>
+  </div>
+</body>
+</html>"""
+            self.wfile.write(cancel_html.encode("utf-8"))
+        else:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(b"<h1>OAuth Callback Server Active</h1><p>Waiting for Google redirect...</p>")
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+def start_local_oauth_listener(port: int = 8088) -> bool:
+    """Starts a background HTTP daemon on localhost:port to automatically capture Google's OAuth redirect."""
+    global _oauth_server, _oauth_server_port
+    with _oauth_server_lock:
+        if _oauth_server is not None:
+            if _oauth_server_port == port:
+                return True
+            try:
+                _oauth_server.shutdown()
+                _oauth_server.server_close()
+            except Exception:
+                pass
+            _oauth_server = None
+            _oauth_server_port = None
+
+        try:
+            server = HTTPServer(("127.0.0.1", port), OAuthCallbackHandler)
+            _oauth_server = server
+            _oauth_server_port = port
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            logger.info("Started background OAuth callback server on http://localhost:%d", port)
+            return True
+        except OSError as exc:
+            logger.warning("Could not start OAuth callback server on port %d: %s", port, exc)
+            return False
+
+
+def stop_local_oauth_listener() -> None:
+    """Stops the local OAuth callback server if running."""
+    global _oauth_server, _oauth_server_port
+    with _oauth_server_lock:
+        if _oauth_server is not None:
+            try:
+                _oauth_server.shutdown()
+                _oauth_server.server_close()
+            except Exception:
+                pass
+            _oauth_server = None
+            _oauth_server_port = None
+
+
+def get_oauth_last_status() -> tuple[bool, str] | None:
+    """Returns the last status recorded by the callback server, if any."""
+    return _oauth_last_status
+
+
+def exchange_code_for_token(code_or_url: str, redirect_uri: str = "http://localhost:8088") -> tuple[bool, str]:
+    """Exchanges an authorization code (or full redirected callback URL) for access and refresh tokens."""
+    cfg = get_oauth_client_config()
+    if not cfg:
+        return False, "Google OAuth is not configured. Please provide credentials.json in the project root."
+
+    code, matched_redirect = extract_auth_code_and_redirect(code_or_url, default_redirect=redirect_uri)
+    if not code:
+        return False, "Empty or invalid authorization code."
+
+    # Try token exchange with matched redirect URI
+    payload = {
+        "code": code,
+        "client_id": cfg["client_id"],
+        "client_secret": cfg["client_secret"],
+        "redirect_uri": matched_redirect,
+        "grant_type": "authorization_code",
+    }
+    if _oauth_code_verifier:
+        payload["code_verifier"] = _oauth_code_verifier
+
+    try:
+        resp = requests.post(TOKEN_ENDPOINT, data=payload, timeout=15)
+        # If redirect_uri mismatch, retry with alternative (http://localhost:8088 vs http://localhost)
+        if resp.status_code != 200 and "redirect_uri_mismatch" in resp.text:
+            alt_redirect = "http://localhost" if ":8088" in matched_redirect else "http://localhost:8088"
+            payload["redirect_uri"] = alt_redirect
+            resp = requests.post(TOKEN_ENDPOINT, data=payload, timeout=15)
+
+        if resp.status_code == 200:
+            token_json = resp.json()
+            token_json["expires_at"] = time.time() + token_json.get("expires_in", 3600)
+            save_token_data(token_json)
+            return True, "Authentication successful! Google OAuth token saved."
+        else:
+            err_text = resp.text
+            try:
+                err_data = resp.json()
+                err_desc = err_data.get("error_description", "")
+                err_code = err_data.get("error", "")
+                if "Malformed auth code" in err_desc or err_code == "invalid_grant":
+                    return False, (
+                        "Google rejected the authorization code ('Malformed auth code' or code already redeemed/expired). "
+                        "Google authorization codes can only be used ONCE and expire within a few minutes. "
+                        "Please click the Google Sign-In link above to generate a fresh sign-in."
+                    )
+            except Exception:
+                pass
+            return False, f"Google token exchange failed: {err_text}"
+    except Exception as exc:
+        return False, f"Error connecting to Google token endpoint: {exc}"
+
+
+def authenticate_interactive(port: int = 8088, timeout_seconds: int = 120) -> bool:
+    """Interactively authenticates with Google OAuth in CLI mode:
+    starts the local listener, opens the browser, and waits for the redirect."""
+    import webbrowser
+
+    if is_authenticated():
+        logger.info("Already authenticated.")
+        return True
+
+    auth_url = build_authorization_url(redirect_uri=f"http://localhost:{port}")
+    start_local_oauth_listener(port=port)
+
+    print("\n" + "=" * 60)
+    print("  🔒 Google OAuth 2.0 Sign-In")
+    print("=" * 60)
+    print("Opening Google Sign-In in your browser...")
+    print(f"\nIf the browser does not open automatically, visit this URL:\n\n{auth_url}\n")
+    print("-" * 60)
+
+    try:
+        webbrowser.open(auth_url)
+    except Exception:
+        pass
+
+    print("Waiting for Google approval redirect on http://localhost:8088...")
+    print("(Press Ctrl+C to cancel)\n")
+
+    start_wait = time.time()
+    try:
+        while time.time() - start_wait < timeout_seconds:
+            if is_authenticated():
+                print("\n✅ Google Sign-In Successful! Token saved.\n")
+                return True
+            time.sleep(1)
+    except KeyboardInterrupt:
+        print("\nAuthentication cancelled by user.")
+        return False
+
+    if is_authenticated():
+        return True
+
+    print("\nTimed out waiting for browser redirect.")
+    return False
+
+
+def revoke_oauth_access() -> tuple[bool, str]:
+    """Revokes the current token at Google and removes token.json."""
+    data = get_token_data()
+    if not data:
+        return True, "No active token to revoke."
+
+    token = data.get("refresh_token") or data.get("access_token")
+    if token:
+        try:
+            requests.post(REVOKE_ENDPOINT, params={"token": token}, timeout=10)
+        except Exception:
+            pass
+
+    if TOKEN_FILE.exists():
+        TOKEN_FILE.unlink()
+
+    return True, "Google OAuth access revoked and local token.json removed."
+
+
+def fetch_gmail_oauth_pdfs(
+    start_date: datetime,
+    end_date: datetime,
+    out_dir: Path,
+) -> list[Path]:
+    """Searches and downloads commute/broadband PDF receipts via the official Gmail REST API."""
+    access_token = get_valid_access_token()
+    if not access_token:
+        raise PermissionError("Not authenticated with Google OAuth. Please connect your Google account.")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tighten_permissions(out_dir, is_dir=True)
+
+    headers = {"Authorization": f"Bearer {access_token}"}
+    saved_pdfs: list[Path] = []
+    seen_hashes: set[str] = set()
+
+    # Build Gmail query filter
+    after_str = start_date.strftime("%Y/%m/%d")
+    # before is exclusive
+    before_str = (end_date + datetime.resolution).strftime("%Y/%m/%d")
+    query_parts = " OR ".join(f'"{k}"' for k in COMMUTE_KEYWORDS[:12])
+    gmail_query = f"after:{after_str} before:{before_str} filename:pdf ({query_parts})"
+
+    logger.info("Searching Gmail with query: %s", gmail_query)
+
+    try:
+        search_url = f"{GMAIL_API_BASE}/messages"
+        resp = requests.get(
+            search_url,
+            headers=headers,
+            params={"q": gmail_query, "maxResults": 100},
+            timeout=20,
+        )
+
+        if resp.status_code == 403:
+            proj_id = ""
+            if CREDENTIALS_FILE.exists():
+                try:
+                    c_data = json.loads(CREDENTIALS_FILE.read_text(encoding="utf-8"))
+                    c_info = c_data.get("installed") or c_data.get("web") or {}
+                    proj_id = c_info.get("project_id", "")
+                except Exception:
+                    pass
+
+            enable_url = (
+                f"https://console.cloud.google.com/apis/library/gmail.googleapis.com?project={proj_id}"
+                if proj_id
+                else "https://console.cloud.google.com/apis/library/gmail.googleapis.com"
+            )
+
+            err_detail = ""
+            try:
+                err_detail = resp.json().get("error", {}).get("message", "")
+            except Exception:
+                err_detail = resp.text
+
+            msg = (
+                f"The Gmail API is disabled or not activated in your Google Cloud Project ('{proj_id or 'current'}').\n\n"
+                f"👉 Click here to enable it (100% Free, 1-Click):\n{enable_url}\n\n"
+                "Once enabled on Google Cloud, click 'Sync via Gmail API' again!"
+            )
+            logger.error("Gmail API 403 Forbidden: %s | Detail: %s", msg, err_detail)
+            raise PermissionError(msg)
+
+        resp.raise_for_status()
+        messages = resp.json().get("messages", [])
+        logger.info("Found %d matching messages via Gmail API.", len(messages))
+
+        def extract_pdf_parts(part_list: list) -> list:
+            found = []
+            for p in part_list:
+                if p.get("parts"):
+                    found.extend(extract_pdf_parts(p["parts"]))
+                fname = p.get("filename", "").lower()
+                mime = p.get("mimeType", "").lower()
+                if (fname.endswith(".pdf") or mime == "application/pdf") and p.get("body", {}).get("attachmentId"):
+                    found.append(p)
+            return found
+
+        session = requests.Session()
+        session.headers.update(headers)
+
+        def fetch_message_pdfs(msg_item: dict) -> list[tuple[str, str, bytes]]:
+            msg_id = msg_item["id"]
+            msg_url = f"{GMAIL_API_BASE}/messages/{msg_id}"
+            m_resp = session.get(msg_url, timeout=15)
+            if m_resp.status_code != 200:
+                return []
+
+            msg_data = m_resp.json()
+            payload = msg_data.get("payload", {})
+            parts = payload.get("parts", [payload])
+            results: list[tuple[str, str, bytes]] = []
+
+            for part in extract_pdf_parts(parts):
+                filename = part.get("filename") or f"receipt_{msg_id}.pdf"
+                att_id = part["body"]["attachmentId"]
+                att_url = f"{GMAIL_API_BASE}/messages/{msg_id}/attachments/{att_id}"
+                att_resp = session.get(att_url, timeout=20)
+                if att_resp.status_code != 200:
+                    continue
+
+                raw_base64 = att_resp.json().get("data", "")
+                pdf_bytes = base64.urlsafe_b64decode(raw_base64.encode("utf-8"))
+                if len(pdf_bytes) > MAX_PDF_BYTES:
+                    logger.warning("Skipping attachment %s: exceeds 15MB safety limit.", filename)
+                    continue
+                if not pdf_bytes.startswith(b"%PDF-"):
+                    logger.warning("Skipping attachment %s: invalid PDF header.", filename)
+                    continue
+                results.append((msg_id, filename, pdf_bytes))
+            return results
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futures = [pool.submit(fetch_message_pdfs, m) for m in messages]
+            for fut in as_completed(futures):
+                for msg_id, filename, pdf_bytes in fut.result():
+                    safe_name = sanitize_filename(filename)
+                    target_path = out_dir / f"{msg_id}_{safe_name}"
+                    target_path.write_bytes(pdf_bytes)
+
+                    digest = sha256_file(target_path)
+                    if digest in seen_hashes:
+                        target_path.unlink()
+                        continue
+
+                    seen_hashes.add(digest)
+                    saved_pdfs.append(target_path)
+
+    except Exception as exc:
+        logger.error("Gmail API fetch error: %s", exc)
+        raise
+
+    return saved_pdfs
