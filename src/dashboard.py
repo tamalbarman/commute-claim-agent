@@ -660,12 +660,10 @@ with tab_sync:
                 _pkce_tmp: dict = {}
                 auth_url = build_authorization_url(redirect_uri=OAUTH_REDIRECT_URI, pkce_store=_pkce_tmp)
                 _cache_pkce_state(_pkce_tmp["oauth_state"], _pkce_tmp["oauth_code_verifier"])
-                _link_target = "_top"
                 _storage_note = "• Ephemeral Session: Tokens & receipts stay only in your browser session"
             else:
                 start_local_oauth_listener(port=8088)
                 auth_url = build_authorization_url(redirect_uri="http://localhost:8088")
-                _link_target = "_blank"
                 _storage_note = "• Local Storage: Tokens stored in local token.json"
 
             col_auth_left, col_auth_right = st.columns([3, 2])
@@ -678,15 +676,11 @@ with tab_sync:
                             Authorize read-only access to query receipt attachments in your inbox.
                             {"Tokens and receipts are isolated to your current session." if PUBLIC_MODE else "Credentials and tokens are encrypted locally on this machine."}
                         </div>
-                        <div style="margin-top: 16px;">
-                            <a href="{auth_url}" target="{_link_target}" style="display: inline-block; background: #2563eb; color: #ffffff; padding: 10px 20px; border-radius: 6px; text-decoration: none; font-size: 14px; font-weight: 500;">
-                                Sign in with Google
-                            </a>
-                        </div>
                     </div>
                     """,
                     unsafe_allow_html=True,
                 )
+                st.link_button("Sign in with Google", auth_url, type="primary")
                 if not PUBLIC_MODE:
                     if st.button("Check Connection Status", key="btn_check_oauth"):
                         if is_google_authenticated(token_store=OAUTH_TOKEN_STORE):
