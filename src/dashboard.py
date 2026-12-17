@@ -566,6 +566,9 @@ with st.sidebar:
         "Commute: Uber, Rapido, Ola, Yatri Sathi, inDrive, Snap-E, Infu Rides\n\n"
         "Broadband: JioFiber, Airtel Xstream, ACT Fibernet, BSNL, Hathway"
     )
+    if PUBLIC_MODE:
+        st.markdown("---")
+        st.caption("Privacy: Ephemeral browser session. Your PDFs and tokens are never shared.")
 
 # ==========================================
 # Top Header
@@ -584,10 +587,11 @@ with c_badge:
             unsafe_allow_html=True,
         )
     else:
+        _offline_label = "PDF Upload Mode" if PUBLIC_MODE else "Offline Mode"
         st.markdown(
-            '<div style="text-align: right; padding-top: 10px;">'
-            '<span class="status-badge offline"><span class="status-dot offline"></span>Offline Mode</span>'
-            '</div>',
+            f'<div style="text-align: right; padding-top: 10px;">'
+            f'<span class="status-badge offline"><span class="status-dot offline"></span>{_offline_label}</span>'
+            f'</div>',
             unsafe_allow_html=True,
         )
 
@@ -746,7 +750,7 @@ with tab_sync:
                 oa_preset = st.selectbox(
                     "Search Window:",
                     [
-                        "Current Month (November 2026)",
+                        f"Current Month ({date.today().strftime('%B %Y')})",
                         "Last 15 Days",
                         "Last 30 Days",
                         "Last 60 Days",
