@@ -660,7 +660,7 @@ with tab_sync:
                 _pkce_tmp: dict = {}
                 auth_url = build_authorization_url(redirect_uri=OAUTH_REDIRECT_URI, pkce_store=_pkce_tmp)
                 _cache_pkce_state(_pkce_tmp["oauth_state"], _pkce_tmp["oauth_code_verifier"])
-                _link_target = "_self"
+                _link_target = "_top"
                 _storage_note = "• Ephemeral Session: Tokens & receipts stay only in your browser session"
             else:
                 start_local_oauth_listener(port=8088)
