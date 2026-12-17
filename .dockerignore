@@ -1,0 +1,16 @@
+.git/
+.gitignore
+.env
+*.env
+credentials.json
+token.json
+claim_config.json
+data/
+claims/
+logs/
+venv/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+tests/

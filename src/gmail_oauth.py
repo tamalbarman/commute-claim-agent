@@ -70,13 +70,15 @@ def is_oauth_configured() -> bool:
     return get_oauth_client_config() is not None
 
 
-def is_authenticated() -> bool:
+def is_authenticated(token_store: dict | None = None) -> bool:
     """Returns True if a valid token exists or can be refreshed."""
-    return get_valid_access_token() is not None
+    return get_valid_access_token(token_store=token_store) is not None
 
 
-def get_token_data() -> dict | None:
-    """Reads stored token.json."""
+def get_token_data(token_store: dict | None = None) -> dict | None:
+    """Reads stored token from session token_store (if provided) or token.json."""
+    if token_store is not None:
+        return token_store.get("google_oauth_token")
     if not TOKEN_FILE.exists():
         return None
     try:
@@ -85,16 +87,20 @@ def get_token_data() -> dict | None:
         return None
 
 
-def save_token_data(token_data: dict) -> None:
-    """Saves OAuth tokens to token.json with 0600 permissions."""
+def save_token_data(token_data: dict, token_store: dict | None = None) -> None:
+    """Saves OAuth tokens to session token_store (if provided) or token.json with 0600 permissions."""
+    if token_store is not None:
+        token_store["google_oauth_token"] = token_data
+        logger.info("Saved Google OAuth token to session store.")
+        return
     TOKEN_FILE.write_text(json.dumps(token_data, indent=2), encoding="utf-8")
     tighten_permissions(TOKEN_FILE, is_dir=False)
     logger.info("Saved and secured token.json with 0600 permissions.")
 
 
-def get_valid_access_token() -> str | None:
+def get_valid_access_token(token_store: dict | None = None) -> str | None:
     """Returns a valid access token, automatically refreshing it if expired."""
-    data = get_token_data()
+    data = get_token_data(token_store=token_store)
     if not data:
         return None
 
@@ -128,7 +134,7 @@ def get_valid_access_token() -> str | None:
             new_data = resp.json()
             data["access_token"] = new_data["access_token"]
             data["expires_at"] = time.time() + new_data.get("expires_in", 3600)
-            save_token_data(data)
+            save_token_data(data, token_store=token_store)
             logger.info("Successfully refreshed Google OAuth access token.")
             return data["access_token"]
         else:
@@ -139,7 +145,10 @@ def get_valid_access_token() -> str | None:
     return None
 
 
-def build_authorization_url(redirect_uri: str = "http://localhost:8088") -> str:
+def build_authorization_url(
+    redirect_uri: str = "http://localhost:8088",
+    pkce_store: dict | None = None,
+) -> str:
     """Constructs the Google OAuth 2.0 consent URL with CSRF state and PKCE."""
     global _oauth_state, _oauth_code_verifier
     cfg = get_oauth_client_config()
@@ -153,8 +162,12 @@ def build_authorization_url(redirect_uri: str = "http://localhost:8088") -> str:
         .rstrip(b"=")
         .decode("ascii")
     )
-    _oauth_state = state
-    _oauth_code_verifier = code_verifier
+    if pkce_store is not None:
+        pkce_store["oauth_state"] = state
+        pkce_store["oauth_code_verifier"] = code_verifier
+    else:
+        _oauth_state = state
+        _oauth_code_verifier = code_verifier
 
     params = {
         "client_id": cfg["client_id"],
@@ -570,7 +583,12 @@ def get_oauth_last_status() -> tuple[bool, str] | None:
     return _oauth_last_status
 
 
-def exchange_code_for_token(code_or_url: str, redirect_uri: str = "http://localhost:8088") -> tuple[bool, str]:
+def exchange_code_for_token(
+    code_or_url: str,
+    redirect_uri: str = "http://localhost:8088",
+    token_store: dict | None = None,
+    code_verifier: str | None = None,
+) -> tuple[bool, str]:
     """Exchanges an authorization code (or full redirected callback URL) for access and refresh tokens."""
     cfg = get_oauth_client_config()
     if not cfg:
@@ -588,13 +606,14 @@ def exchange_code_for_token(code_or_url: str, redirect_uri: str = "http://localh
         "redirect_uri": matched_redirect,
         "grant_type": "authorization_code",
     }
-    if _oauth_code_verifier:
-        payload["code_verifier"] = _oauth_code_verifier
+    verifier = code_verifier if code_verifier is not None else _oauth_code_verifier
+    if verifier:
+        payload["code_verifier"] = verifier
 
     try:
         resp = requests.post(TOKEN_ENDPOINT, data=payload, timeout=15)
         # If redirect_uri mismatch, retry with alternative (http://localhost:8088 vs http://localhost)
-        if resp.status_code != 200 and "redirect_uri_mismatch" in resp.text:
+        if resp.status_code != 200 and "redirect_uri_mismatch" in resp.text and "localhost" in matched_redirect:
             alt_redirect = "http://localhost" if ":8088" in matched_redirect else "http://localhost:8088"
             payload["redirect_uri"] = alt_redirect
             resp = requests.post(TOKEN_ENDPOINT, data=payload, timeout=15)
@@ -602,7 +621,7 @@ def exchange_code_for_token(code_or_url: str, redirect_uri: str = "http://localh
         if resp.status_code == 200:
             token_json = resp.json()
             token_json["expires_at"] = time.time() + token_json.get("expires_in", 3600)
-            save_token_data(token_json)
+            save_token_data(token_json, token_store=token_store)
             return True, "Authentication successful! Google OAuth token saved."
         else:
             err_text = resp.text
@@ -668,9 +687,9 @@ def authenticate_interactive(port: int = 8088, timeout_seconds: int = 120) -> bo
     return False
 
 
-def revoke_oauth_access() -> tuple[bool, str]:
-    """Revokes the current token at Google and removes token.json."""
-    data = get_token_data()
+def revoke_oauth_access(token_store: dict | None = None) -> tuple[bool, str]:
+    """Revokes the current token at Google and removes it from token_store or token.json."""
+    data = get_token_data(token_store=token_store)
     if not data:
         return True, "No active token to revoke."
 
@@ -680,6 +699,10 @@ def revoke_oauth_access() -> tuple[bool, str]:
             requests.post(REVOKE_ENDPOINT, params={"token": token}, timeout=10)
         except Exception:
             pass
+
+    if token_store is not None:
+        token_store.pop("google_oauth_token", None)
+        return True, "Google OAuth access revoked and session token cleared."
 
     if TOKEN_FILE.exists():
         TOKEN_FILE.unlink()
@@ -691,9 +714,10 @@ def fetch_gmail_oauth_pdfs(
     start_date: datetime,
     end_date: datetime,
     out_dir: Path,
+    token_store: dict | None = None,
 ) -> list[Path]:
     """Searches and downloads commute/broadband PDF receipts via the official Gmail REST API."""
-    access_token = get_valid_access_token()
+    access_token = get_valid_access_token(token_store=token_store)
     if not access_token:
         raise PermissionError("Not authenticated with Google OAuth. Please connect your Google account.")
 

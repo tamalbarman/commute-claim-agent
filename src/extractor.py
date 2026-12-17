@@ -16,6 +16,8 @@ logger = get_module_logger("extractor")
 OLLAMA_GENERATE_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434/api/generate")
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5:3b")
 OLLAMA_TIMEOUT = float(os.environ.get("OLLAMA_TIMEOUT", "180"))
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash-lite"
+DEFAULT_GROQ_MODEL = "llama-3.1-8b-instant"
 MAX_PROMPT_CHARS = int(os.environ.get("MAX_PROMPT_CHARS", "2400"))
 MAX_PDF_BYTES = 15 * 1024 * 1024
 MAX_PDF_PAGES = 50
@@ -382,6 +384,7 @@ def fallback_rule_based_parse(doc_text: str, filename: str = "") -> ClaimDocumen
     gstin = normalize_gstin(None, fallback_text=doc_text)
     taxable = round(amt / 1.18, 2) if amt > 0 else 0.0
     gst_split = round((amt - taxable) / 2, 2)
+    pickup, drop = _extract_route_locations(doc_text) if cat == "commute" else (None, None)
 
     return ClaimDocument(
         category=cat,
@@ -389,6 +392,8 @@ def fallback_rule_based_parse(doc_text: str, filename: str = "") -> ClaimDocumen
         invoice_id=inv or "-",
         gstin=gstin,
         claim_date=c_date,
+        pickup=pickup,
+        drop=drop,
         amount_inr=amt,
         taxable_amount_inr=taxable if amt > 0 else None,
         cgst_inr=gst_split if amt > 0 else None,
@@ -397,14 +402,150 @@ def fallback_rule_based_parse(doc_text: str, filename: str = "") -> ClaimDocumen
     )
 
 
+def _clean_location(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    cleaned = re.sub(r"\s+", " ", raw).strip(" :-–—|,\t")
+    # Strip trailing time/fare noise if accidentally captured on same line
+    cleaned = re.split(r"\s+(?:fare|total|amount|rs\.?|inr|₹)\b", cleaned, maxsplit=1, flags=re.I)[0].strip(" :-–—,")
+    if len(cleaned) < 3:
+        return None
+    return cleaned[:120]
+
+
+def _extract_route_locations(doc_text: str) -> tuple[str | None, str | None]:
+    """Extracts start (pickup) and end (drop/destination) locations from ride receipts."""
+    pickup: str | None = None
+    drop: str | None = None
+
+    m_pickup = re.search(
+        r"(?:pick[\s\-]?up(?:\s+location|\s+address|\s+point)?|from(?:\s+location)?|origin|start(?:\s+location)?)\s*[:\-–]\s*([^\n\r]{3,140})",
+        doc_text,
+        re.I,
+    )
+    if m_pickup:
+        pickup = _clean_location(m_pickup.group(1))
+
+    m_drop = re.search(
+        r"(?:drop[\s\-]?(?:off)?(?:\s+location|\s+address|\s+point)?|destination(?:\s+location|\s+address)?|to(?:\s+location)?|end(?:\s+location)?)\s*[:\-–]\s*([^\n\r]{3,140})",
+        doc_text,
+        re.I,
+    )
+    if m_drop:
+        drop = _clean_location(m_drop.group(1))
+
+    # Fallback: "Route: Place A -> Place B" or "Place A → Place B"
+    if not pickup or not drop:
+        m_route = re.search(
+            r"(?:route|trip)?\s*[:\-]?\s*([A-Za-z0-9][^\n\r→]{2,60}?)\s*(?:->|→)\s*([A-Za-z0-9][^\n\r]{2,60})",
+            doc_text,
+            re.I,
+        )
+        if m_route:
+            pickup = pickup or _clean_location(m_route.group(1))
+            drop = drop or _clean_location(m_route.group(2))
+
+    return pickup, drop
+
+
+def _call_gemini_json(prompt: str, api_key: str) -> dict | None:
+    """Calls Google Gemini API free tier with JSON output mode."""
+    model = os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": 0,
+            "responseMimeType": "application/json",
+        },
+    }
+    try:
+        resp = requests.post(
+            url,
+            headers={"x-goog-api-key": api_key},
+            json=payload,
+            timeout=20,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        text = (
+            data.get("candidates", [{}])[0]
+            .get("content", {})
+            .get("parts", [{}])[0]
+            .get("text", "")
+        )
+        parsed = json.loads(text)
+        return parsed if isinstance(parsed, dict) else None
+    except Exception as exc:
+        logger.warning("Gemini API call failed (%s). Falling back.", exc)
+        return None
+
+
+def _call_groq_json(prompt: str, api_key: str) -> dict | None:
+    """Calls Groq API free tier with JSON object output mode."""
+    model = os.environ.get("GROQ_MODEL", DEFAULT_GROQ_MODEL).strip() or DEFAULT_GROQ_MODEL
+    payload = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0,
+        "response_format": {"type": "json_object"},
+    }
+    try:
+        resp = requests.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json=payload,
+            timeout=20,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        text = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+        parsed = json.loads(text)
+        return parsed if isinstance(parsed, dict) else None
+    except Exception as exc:
+        logger.warning("Groq API call failed (%s). Falling back.", exc)
+        return None
+
+
+def check_cloud_llm_status() -> dict:
+    """Returns configured free-tier cloud LLM provider status, if any."""
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if gemini_key:
+        model = os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+        return {"online": True, "provider": "Gemini", "model": model}
+    groq_key = os.environ.get("GROQ_API_KEY", "").strip()
+    if groq_key:
+        model = os.environ.get("GROQ_MODEL", DEFAULT_GROQ_MODEL).strip() or DEFAULT_GROQ_MODEL
+        return {"online": True, "provider": "Groq", "model": model}
+    return {"online": False, "provider": None, "model": None}
+
+
 def parse_document_text(doc_text: str, filename: str = "") -> ClaimDocument:
     if not doc_text.strip():
         logger.warning("Empty document text passed to parse_document_text")
         return ClaimDocument()
 
+    prompt = _build_prompt(doc_text)
+
+    # 1. Try configured free-tier Cloud LLM (Gemini or Groq) if API key is present
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if gemini_key:
+        parsed = _call_gemini_json(prompt, gemini_key)
+        if parsed:
+            doc = ClaimDocument.model_validate(parsed)
+            return apply_guardrails(doc, doc_text, filename=filename)
+
+    groq_key = os.environ.get("GROQ_API_KEY", "").strip()
+    if groq_key:
+        parsed = _call_groq_json(prompt, groq_key)
+        if parsed:
+            doc = ClaimDocument.model_validate(parsed)
+            return apply_guardrails(doc, doc_text, filename=filename)
+
+    # 2. Otherwise try local Ollama
     payload = {
         "model": OLLAMA_MODEL,
-        "prompt": _build_prompt(doc_text),
+        "prompt": prompt,
         "format": "json",
         "stream": False,
         "keep_alive": "10m",

@@ -4,6 +4,7 @@ import hashlib
 import io
 import os
 import sys
+import tempfile
 import time
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -20,6 +21,7 @@ import streamlit as st
 from src.extractor import (
     ClaimDocument,
     apply_guardrails,
+    check_cloud_llm_status,
     check_ollama_status,
     fallback_rule_based_parse,
     parse_document_text,
@@ -50,11 +52,6 @@ from src.logger import (
 )
 from src.reporter import filter_and_dedupe_claims, write_claim_reports
 
-DB_PATH = PROJECT_ROOT / "data" / "claims.db"
-DATA_DIR = PROJECT_ROOT / "data"
-OUTPUT_DIR = PROJECT_ROOT / "claims"
-
-
 def _load_env_file() -> None:
     env_file = PROJECT_ROOT / ".env"
     if env_file.exists():
@@ -64,8 +61,60 @@ def _load_env_file() -> None:
                 k, v = line.split("=", 1)
                 os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
 
+    # Also bridge Streamlit Cloud Secrets into os.environ when present
+    try:
+        for k, v in st.secrets.items():
+            if isinstance(v, (str, int, float, bool)):
+                os.environ.setdefault(str(k), str(v))
+    except Exception:
+        pass
+
 
 _load_env_file()
+
+PUBLIC_MODE = os.getenv("PUBLIC_MODE", "false").strip().lower() in ("1", "true", "yes")
+OAUTH_REDIRECT_URI = os.getenv("OAUTH_REDIRECT_URI", "").strip() or "http://localhost:8088"
+
+# Session-safe PKCE verifier cache keyed by OAuth `state` for web redirects
+_WEB_PKCE_CACHE: dict[str, tuple[float, str]] = {}
+
+
+def _cache_pkce_state(state: str, code_verifier: str) -> None:
+    now = time.time()
+    expired = [k for k, (ts, _) in _WEB_PKCE_CACHE.items() if now - ts > 600]
+    for k in expired:
+        _WEB_PKCE_CACHE.pop(k, None)
+    if len(_WEB_PKCE_CACHE) >= 500:
+        oldest_key = min(_WEB_PKCE_CACHE, key=lambda k: _WEB_PKCE_CACHE[k][0])
+        _WEB_PKCE_CACHE.pop(oldest_key, None)
+    _WEB_PKCE_CACHE[state] = (now, code_verifier)
+
+
+def _pop_pkce_verifier(state: str | None) -> str | None:
+    if not state:
+        return None
+    entry = _WEB_PKCE_CACHE.pop(state, None)
+    if not entry:
+        return None
+    ts, verifier = entry
+    return verifier if (time.time() - ts <= 600) else None
+
+
+if PUBLIC_MODE:
+    if "_session_tmpdir" not in st.session_state:
+        st.session_state._session_tmpdir = tempfile.TemporaryDirectory(prefix="claim_session_")
+    _session_root = Path(st.session_state._session_tmpdir.name)
+    DB_PATH = _session_root / "claims.db"
+    DATA_DIR = _session_root / "data"
+    OUTPUT_DIR = _session_root / "claims"
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    OAUTH_TOKEN_STORE: dict | None = st.session_state
+else:
+    DB_PATH = PROJECT_ROOT / "data" / "claims.db"
+    DATA_DIR = PROJECT_ROOT / "data"
+    OUTPUT_DIR = PROJECT_ROOT / "claims"
+    OAUTH_TOKEN_STORE = None
 
 st.set_page_config(
     page_title="Reimbursement Claim Assistant",
@@ -296,6 +345,27 @@ if "processed_items" not in st.session_state:
 if "last_run_summary" not in st.session_state:
     st.session_state.last_run_summary = None
 
+# Handle Google OAuth web redirect callback (?code=...&state=...) in PUBLIC_MODE
+if PUBLIC_MODE and "code" in st.query_params:
+    _cb_code = st.query_params.get("code")
+    _cb_state = st.query_params.get("state")
+    _verifier = _pop_pkce_verifier(_cb_state)
+    if not _verifier:
+        st.session_state._oauth_flash = (
+            False,
+            "Invalid or expired OAuth state. Please click 'Sign in with Google' again.",
+        )
+    elif _cb_code:
+        _ok, _msg = exchange_code_for_token(
+            _cb_code,
+            redirect_uri=OAUTH_REDIRECT_URI,
+            token_store=OAUTH_TOKEN_STORE,
+            code_verifier=_verifier,
+        )
+        st.session_state._oauth_flash = (_ok, _msg)
+    st.query_params.clear()
+    st.rerun()
+
 
 def extract_from_pdf_stream(
     stream: io.BytesIO | Path,
@@ -454,36 +524,39 @@ def run_ingestion_pipeline(
 with st.sidebar:
     st.markdown("### Settings")
     st.markdown("**Extraction Engine**")
+    cloud_status = check_cloud_llm_status()
     eng_status = check_ollama_status()
     engine_choice = st.radio(
         "Parser Selection:",
         [
             "Deterministic Rule Engine (Recommended)",
             "Smart Hybrid (Rules + LLM Fallback)",
-            "Ollama Local LLM",
+            "Cloud / Local LLM",
         ],
         index=0,
         help=(
             "Rule Engine is instant and 100% deterministic. "
-            "Smart Hybrid runs instant rules first and only calls Ollama if a receipt is unknown. "
-            "Ollama Local LLM runs AI on every uncached receipt."
+            "Smart Hybrid runs instant rules first and only calls the LLM if a receipt is unknown. "
+            "Cloud / Local LLM runs AI (Gemini/Groq free tier or local Ollama) on every uncached receipt."
         ),
         label_visibility="collapsed",
     )
     if "Smart Hybrid" in engine_choice:
         selected_engine = "hybrid"
-    elif "Ollama" in engine_choice:
+    elif "LLM" in engine_choice:
         selected_engine = "ollama"
     else:
         selected_engine = "rule"
 
     if selected_engine in ("ollama", "hybrid"):
-        if eng_status["available"] and eng_status["has_model"]:
-            st.caption(f"Status: Active (`{eng_status['model']}`)")
+        if cloud_status["online"]:
+            st.caption(f"Status: Cloud LLM Ready ({cloud_status['provider']}: `{cloud_status['model']}`)")
+        elif eng_status["available"] and eng_status["has_model"]:
+            st.caption(f"Status: Local Ollama Active (`{eng_status['model']}`)")
         elif eng_status["available"]:
-            st.caption(f"Warning: Model `{eng_status['model']}` not found.")
+            st.caption(f"Warning: Local model `{eng_status['model']}` not found.")
         else:
-            st.caption("Status: Ollama offline (Rule Engine fallback active)")
+            st.caption("Status: No LLM active (Rule Engine fallback active)")
     else:
         st.caption("Status: Deterministic Rule Engine Active")
 
@@ -503,7 +576,7 @@ with c_title:
     st.caption("Receipt synchronization, spending analytics, and HR reimbursement packages.")
 with c_badge:
     st.write("")
-    if is_google_authenticated():
+    if is_google_authenticated(token_store=OAUTH_TOKEN_STORE):
         st.markdown(
             '<div style="text-align: right; padding-top: 10px;">'
             '<span class="status-badge online"><span class="status-dot online"></span>Google Connected</span>'
@@ -537,16 +610,32 @@ with tab_sync:
     st.markdown("#### Ingestion Source")
     st.caption("Select a source to discover and parse your receipts. All files process locally.")
 
-    in_sub_google, in_sub_upload, in_sub_local = st.tabs(
-        [
-            "Google Workspace Sync",
-            "Upload Files",
-            "Local Directory",
-        ]
-    )
+    if PUBLIC_MODE:
+        in_sub_google, in_sub_upload = st.tabs(
+            [
+                "Google Workspace Sync",
+                "Upload Files",
+            ]
+        )
+        in_sub_local = None
+    else:
+        in_sub_google, in_sub_upload, in_sub_local = st.tabs(
+            [
+                "Google Workspace Sync",
+                "Upload Files",
+                "Local Directory",
+            ]
+        )
 
     # 1. Google Workspace Sync
     with in_sub_google:
+        if "_oauth_flash" in st.session_state:
+            _f_ok, _f_msg = st.session_state.pop("_oauth_flash")
+            if _f_ok:
+                st.success(_f_msg)
+            else:
+                st.error(_f_msg)
+
         if not is_oauth_configured():
             st.markdown(
                 """
@@ -564,9 +653,18 @@ with tab_sync:
                 """,
                 unsafe_allow_html=True,
             )
-        elif not is_google_authenticated():
-            start_local_oauth_listener(port=8088)
-            auth_url = build_authorization_url(redirect_uri="http://localhost:8088")
+        elif not is_google_authenticated(token_store=OAUTH_TOKEN_STORE):
+            if PUBLIC_MODE:
+                _pkce_tmp: dict = {}
+                auth_url = build_authorization_url(redirect_uri=OAUTH_REDIRECT_URI, pkce_store=_pkce_tmp)
+                _cache_pkce_state(_pkce_tmp["oauth_state"], _pkce_tmp["oauth_code_verifier"])
+                _link_target = "_self"
+                _storage_note = "• Ephemeral Session: Tokens & receipts stay only in your browser session"
+            else:
+                start_local_oauth_listener(port=8088)
+                auth_url = build_authorization_url(redirect_uri="http://localhost:8088")
+                _link_target = "_blank"
+                _storage_note = "• Local Storage: Tokens stored in local token.json"
 
             col_auth_left, col_auth_right = st.columns([3, 2])
             with col_auth_left:
@@ -576,10 +674,10 @@ with tab_sync:
                         <div class="subdued-box-title">Connect Google Account</div>
                         <div class="subdued-box-desc">
                             Authorize read-only access to query receipt attachments in your inbox.
-                            Credentials and tokens are encrypted locally on this machine.
+                            {"Tokens and receipts are isolated to your current session." if PUBLIC_MODE else "Credentials and tokens are encrypted locally on this machine."}
                         </div>
                         <div style="margin-top: 16px;">
-                            <a href="{auth_url}" target="_blank" style="display: inline-block; background: #2563eb; color: #ffffff; padding: 10px 20px; border-radius: 6px; text-decoration: none; font-size: 14px; font-weight: 500;">
+                            <a href="{auth_url}" target="{_link_target}" style="display: inline-block; background: #2563eb; color: #ffffff; padding: 10px 20px; border-radius: 6px; text-decoration: none; font-size: 14px; font-weight: 500;">
                                 Sign in with Google
                             </a>
                         </div>
@@ -587,24 +685,25 @@ with tab_sync:
                     """,
                     unsafe_allow_html=True,
                 )
-                if st.button("Check Connection Status", key="btn_check_oauth"):
-                    if is_google_authenticated():
-                        st.success("Google Account successfully connected.")
-                        st.rerun()
-                    else:
-                        last_st = get_oauth_last_status()
-                        if last_st and not last_st[0]:
-                            st.error(last_st[1])
+                if not PUBLIC_MODE:
+                    if st.button("Check Connection Status", key="btn_check_oauth"):
+                        if is_google_authenticated(token_store=OAUTH_TOKEN_STORE):
+                            st.success("Google Account successfully connected.")
+                            st.rerun()
                         else:
-                            st.info("Waiting for approval in browser. Complete sign-in and click Check Connection Status.")
+                            last_st = get_oauth_last_status()
+                            if last_st and not last_st[0]:
+                                st.error(last_st[1])
+                            else:
+                                st.info("Waiting for approval in browser. Complete sign-in and click Check Connection Status.")
 
             with col_auth_right:
                 st.markdown(
-                    """
+                    f"""
                     <div class="subdued-box">
                         <div class="subdued-box-title">Security & Scope</div>
                         <div class="subdued-box-desc">
-                            • Local Storage: Tokens stored in local token.json<br>
+                            {_storage_note}<br>
                             • Read-Only: Scope restricted to gmail.readonly<br>
                             • Targeted: Queries PDF invoices from ride and utility providers<br>
                             • Zero Passwords: Pure OAuth 2.0 PKCE flow
@@ -614,16 +713,17 @@ with tab_sync:
                     unsafe_allow_html=True,
                 )
 
-            with st.expander("Manual Authorization Code Fallback"):
-                manual_in = st.text_input("Paste callback URL or code:", placeholder="http://localhost:8088/?code=4/0A...")
-                if st.button("Submit Code"):
-                    if manual_in.strip():
-                        ok, msg = exchange_code_for_token(manual_in.strip())
-                        if ok:
-                            st.success(msg)
-                            st.rerun()
-                        else:
-                            st.error(msg)
+            if not PUBLIC_MODE:
+                with st.expander("Manual Authorization Code Fallback"):
+                    manual_in = st.text_input("Paste callback URL or code:", placeholder="http://localhost:8088/?code=4/0A...")
+                    if st.button("Submit Code"):
+                        if manual_in.strip():
+                            ok, msg = exchange_code_for_token(manual_in.strip())
+                            if ok:
+                                st.success(msg)
+                                st.rerun()
+                            else:
+                                st.error(msg)
         else:
             # Connected State
             st.markdown(
@@ -662,7 +762,7 @@ with tab_sync:
                 st.write("")
                 st.write("")
                 if st.button("Disconnect", key="btn_disc_oauth"):
-                    revoke_oauth_access()
+                    revoke_oauth_access(token_store=OAUTH_TOKEN_STORE)
                     st.info("Google Account disconnected.")
                     st.rerun()
 
@@ -688,6 +788,7 @@ with tab_sync:
                         start_date=start_fetch,
                         end_date=now_dt,
                         out_dir=invoices_sync_dir,
+                        token_store=OAUTH_TOKEN_STORE,
                     ),
                 )
 
@@ -709,17 +810,18 @@ with tab_sync:
                     uploaded_files=uploaded_files,
                 )
 
-    # 3. Local Directory
-    with in_sub_local:
-        local_pdfs = sorted(DATA_DIR.glob("*.pdf"))
-        st.write(f"Found {len(local_pdfs)} PDF files in local `{DATA_DIR.name}/` folder.")
-        if st.button("Process Local Files", type="primary" if local_pdfs else "secondary"):
-            run_ingestion_pipeline(
-                source_label=f"Local Directory ({len(local_pdfs)} files)",
-                run_action="WEB_SCAN_LOCAL_DATA",
-                engine_mode=selected_engine,
-                file_paths=local_pdfs,
-            )
+    # 3. Local Directory (local mode only)
+    if in_sub_local is not None:
+        with in_sub_local:
+            local_pdfs = sorted(DATA_DIR.glob("*.pdf"))
+            st.write(f"Found {len(local_pdfs)} PDF files in local `{DATA_DIR.name}/` folder.")
+            if st.button("Process Local Files", type="primary" if local_pdfs else "secondary"):
+                run_ingestion_pipeline(
+                    source_label=f"Local Directory ({len(local_pdfs)} files)",
+                    run_action="WEB_SCAN_LOCAL_DATA",
+                    engine_mode=selected_engine,
+                    file_paths=local_pdfs,
+                )
 
     # Persistent Run Status & Clear Batch Control
     if st.session_state.last_run_summary or st.session_state.processed_items:
@@ -781,7 +883,7 @@ with tab_analytics:
     st.markdown("#### Spending Analytics")
     st.caption("Expenditure breakdown across commute providers and broadband recharges.")
 
-    historical_items = load_historical_claims_from_db()
+    historical_items = load_historical_claims_from_db(DB_PATH)
     current_items = st.session_state.processed_items
 
     if not current_items and not historical_items:
@@ -806,7 +908,11 @@ with tab_analytics:
             with c_save_ledger:
                 st.write("")
                 if st.button("Save Batch to Database"):
-                    saved_n = save_items_to_ledger(current_items, batch_name=f"batch_{date.today().isoformat()}")
+                    saved_n = save_items_to_ledger(
+                        current_items,
+                        batch_name=f"batch_{date.today().isoformat()}",
+                        db_path=DB_PATH,
+                    )
                     st.success(f"Committed {saved_n} item(s) to database (`data/claims.db`).")
 
         if not items_for_analysis:
@@ -987,7 +1093,7 @@ with tab_reports:
     st.markdown("#### Reimbursement Reports")
     st.caption("Generate formal Excel (.xlsx) and CSV reports formatted for corporate finance submission.")
 
-    items_to_export = st.session_state.processed_items or load_historical_claims_from_db()
+    items_to_export = st.session_state.processed_items or load_historical_claims_from_db(DB_PATH)
 
     if not items_to_export:
         st.info("No claims currently loaded. Ingest receipts or connect Google Workspace.")
@@ -1090,6 +1196,8 @@ with tab_reports:
                     "Date": r["date"],
                     "Category": r["category"].title(),
                     "Provider": r["provider"],
+                    "From / Account": r.get("details_a", "-"),
+                    "To / Period": r.get("details_b", "-"),
                     "Invoice / Ride ID": r["invoice_id"],
                     "GSTIN": r["gstin"],
                     "Amount (INR)": f"₹{r['amount_decimal']:.2f}",
@@ -1111,55 +1219,58 @@ with tab_reports:
 # ----------------------------------------------------
 with tab_logs:
     st.markdown("#### Audit & Execution Logs")
-    st.caption("Execution lifecycles, user context, host runtime, and module logs.")
-
-    recent_runs = get_recent_lifecycle_runs(limit=25)
-    if recent_runs:
-        st.markdown("##### Recent Runs")
-        run_table_rows = []
-        for r in recent_runs:
-            status_text = "Success" if r.get("status") == "SUCCESS" else "Failed"
-            run_table_rows.append(
-                {
-                    "Status": status_text,
-                    "Start Time": r.get("start_time", "-"),
-                    "Action": r.get("action", "-"),
-                    "Source": r.get("source", "-"),
-                    "User": r.get("user", "-"),
-                    "Duration": f"{r.get('duration_seconds', 0):.2f}s",
-                    "Items": r.get("items_count", 0),
-                    "Amount (INR)": f"₹{r.get('total_amount_inr', 0.0):,.2f}",
-                    "Run ID": r.get("run_id", "-"),
-                }
-            )
-        st.dataframe(pd.DataFrame(run_table_rows), width="stretch", hide_index=True)
+    if PUBLIC_MODE:
+        st.info("Server-wide audit logs are disabled in Public Mode to protect user privacy.")
     else:
-        st.caption("No execution runs recorded yet.")
+        st.caption("Execution lifecycles, user context, host runtime, and module logs.")
 
-    st.markdown("---")
-    st.markdown("##### Module Log Viewer")
-    c_log_mod, c_log_lines, c_log_btn = st.columns([2, 1, 1])
-    with c_log_mod:
-        selected_mod = st.selectbox(
-            "Module:",
-            [
-                ("audit", "audit.log — Full Lifecycle Audit"),
-                ("main", "main.log — CLI & Core Processing"),
-                ("dashboard", "dashboard.log — Dashboard"),
-                ("extractor", "extractor.log — Extraction & Guardrails"),
-                ("gmail_oauth", "gmail_oauth.log — Google API"),
-                ("ledger", "ledger.log — SQLite Ledger"),
-            ],
-            format_func=lambda x: x[1],
-            key="log_viewer_module_v3",
-        )
-    with c_log_lines:
-        line_count = st.number_input("Max lines:", min_value=20, max_value=500, value=100, step=20)
-    with c_log_btn:
-        st.write("")
-        st.write("")
-        st.button("Refresh", key="btn_refresh_log_v3")
+        recent_runs = get_recent_lifecycle_runs(limit=25)
+        if recent_runs:
+            st.markdown("##### Recent Runs")
+            run_table_rows = []
+            for r in recent_runs:
+                status_text = "Success" if r.get("status") == "SUCCESS" else "Failed"
+                run_table_rows.append(
+                    {
+                        "Status": status_text,
+                        "Start Time": r.get("start_time", "-"),
+                        "Action": r.get("action", "-"),
+                        "Source": r.get("source", "-"),
+                        "User": r.get("user", "-"),
+                        "Duration": f"{r.get('duration_seconds', 0):.2f}s",
+                        "Items": r.get("items_count", 0),
+                        "Amount (INR)": f"₹{r.get('total_amount_inr', 0.0):,.2f}",
+                        "Run ID": r.get("run_id", "-"),
+                    }
+                )
+            st.dataframe(pd.DataFrame(run_table_rows), width="stretch", hide_index=True)
+        else:
+            st.caption("No execution runs recorded yet.")
 
-    mod_key = selected_mod[0]
-    log_content = read_module_log(mod_key, max_lines=int(line_count))
-    st.code(log_content, language="log")
+        st.markdown("---")
+        st.markdown("##### Module Log Viewer")
+        c_log_mod, c_log_lines, c_log_btn = st.columns([2, 1, 1])
+        with c_log_mod:
+            selected_mod = st.selectbox(
+                "Module:",
+                [
+                    ("audit", "audit.log — Full Lifecycle Audit"),
+                    ("main", "main.log — CLI & Core Processing"),
+                    ("dashboard", "dashboard.log — Dashboard"),
+                    ("extractor", "extractor.log — Extraction & Guardrails"),
+                    ("gmail_oauth", "gmail_oauth.log — Google API"),
+                    ("ledger", "ledger.log — SQLite Ledger"),
+                ],
+                format_func=lambda x: x[1],
+                key="log_viewer_module_v3",
+            )
+        with c_log_lines:
+            line_count = st.number_input("Max lines:", min_value=20, max_value=500, value=100, step=20)
+        with c_log_btn:
+            st.write("")
+            st.write("")
+            st.button("Refresh", key="btn_refresh_log_v3")
+
+        mod_key = selected_mod[0]
+        log_content = read_module_log(mod_key, max_lines=int(line_count))
+        st.code(log_content, language="log")
