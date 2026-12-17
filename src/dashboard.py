@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import time
+import zipfile
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -1171,23 +1172,51 @@ with tab_reports:
             st.write("")
             with xlsx_file.open("rb") as f:
                 xlsx_bytes = f.read()
+            with csv_file.open("rb") as f_csv:
+                csv_bytes = f_csv.read()
 
-            d1, d2 = st.columns([2, 2])
+            # Build folder-wise ZIP package (Excel + CSV + matching downloaded PDFs for the date range)
+            period_slug = f"{start_dt.isoformat()}_to_{end_dt.isoformat()}"
+            zip_buf = io.BytesIO()
+            included_pdfs = 0
+            with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr(f"Claim_{period_slug}/Reimbursement_Claim_{period_slug}.xlsx", xlsx_bytes)
+                zf.writestr(f"Claim_{period_slug}/Reimbursement_Claim_{period_slug}.csv", csv_bytes)
+                seen_pdf_names: set[str] = set()
+                for r in verified:
+                    src_name = Path(r.get("source_file", "")).name
+                    if not src_name or src_name in seen_pdf_names:
+                        continue
+                    candidate = next(OUTPUT_DIR.rglob(src_name), None)
+                    if candidate is None and (DATA_DIR / src_name).exists():
+                        candidate = DATA_DIR / src_name
+                    if candidate is not None and candidate.is_file():
+                        zf.write(candidate, arcname=f"Claim_{period_slug}/receipts/{src_name}")
+                        seen_pdf_names.add(src_name)
+                        included_pdfs += 1
+            zip_bytes = zip_buf.getvalue()
+
+            d1, d2, d3 = st.columns([2, 2, 2])
             with d1:
                 st.download_button(
-                    label="Download Excel Report (.xlsx)",
-                    data=xlsx_bytes,
-                    file_name=f"Reimbursement_Claim_{date.today().isoformat()}.xlsx",
-                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    label=f"Download Package (.zip · {included_pdfs} PDFs)",
+                    data=zip_bytes,
+                    file_name=f"Claim_{period_slug}.zip",
+                    mime="application/zip",
                     type="primary",
                 )
             with d2:
-                with csv_file.open("rb") as f_csv:
-                    csv_bytes = f_csv.read()
+                st.download_button(
+                    label="Download Excel Report (.xlsx)",
+                    data=xlsx_bytes,
+                    file_name=f"Reimbursement_Claim_{period_slug}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            with d3:
                 st.download_button(
                     label="Download Summary CSV (.csv)",
                     data=csv_bytes,
-                    file_name=f"Reimbursement_Claim_{date.today().isoformat()}.csv",
+                    file_name=f"Reimbursement_Claim_{period_slug}.csv",
                     mime="text/csv",
                 )
 
