@@ -587,7 +587,7 @@ with c_badge:
             unsafe_allow_html=True,
         )
     else:
-        _offline_label = "PDF Upload Mode" if PUBLIC_MODE else "Offline Mode"
+        _offline_label = "Not Connected" if PUBLIC_MODE else "Offline Mode"
         st.markdown(
             f'<div style="text-align: right; padding-top: 10px;">'
             f'<span class="status-badge offline"><span class="status-dot offline"></span>{_offline_label}</span>'
@@ -611,18 +611,15 @@ tab_sync, tab_analytics, tab_reports, tab_logs = st.tabs(
 # TAB 1: Sync & Ingestion
 # ----------------------------------------------------
 with tab_sync:
-    st.markdown("#### Ingestion Source")
-    st.caption("Select a source to discover and parse your receipts. All files process locally.")
-
     if PUBLIC_MODE:
-        in_sub_google, in_sub_upload = st.tabs(
-            [
-                "Google Workspace Sync",
-                "Upload Files",
-            ]
-        )
+        st.markdown("#### Google Workspace Sync")
+        st.caption("Sign in with Google to sync and parse your commute & broadband receipts.")
+        in_sub_google = st.container()
+        in_sub_upload = None
         in_sub_local = None
     else:
+        st.markdown("#### Ingestion Source")
+        st.caption("Select a source to discover and parse your receipts. All files process locally.")
         in_sub_google, in_sub_upload, in_sub_local = st.tabs(
             [
                 "Google Workspace Sync",
@@ -796,23 +793,24 @@ with tab_sync:
                     ),
                 )
 
-    # 2. Upload Files
-    with in_sub_upload:
-        uploaded_files = st.file_uploader(
-            "Select receipt PDFs to parse:",
-            type=["pdf"],
-            accept_multiple_files=True,
-            key="uploader_drop",
-            label_visibility="collapsed",
-        )
-        if uploaded_files:
-            if st.button("Process Uploads", type="primary"):
-                run_ingestion_pipeline(
-                    source_label=f"Uploaded Files ({len(uploaded_files)})",
-                    run_action=f"WEB_UPLOAD_{len(uploaded_files)}_FILES",
-                    engine_mode=selected_engine,
-                    uploaded_files=uploaded_files,
-                )
+    # 2. Upload Files (local mode only)
+    if in_sub_upload is not None:
+        with in_sub_upload:
+            uploaded_files = st.file_uploader(
+                "Select receipt PDFs to parse:",
+                type=["pdf"],
+                accept_multiple_files=True,
+                key="uploader_drop",
+                label_visibility="collapsed",
+            )
+            if uploaded_files:
+                if st.button("Process Uploads", type="primary"):
+                    run_ingestion_pipeline(
+                        source_label=f"Uploaded Files ({len(uploaded_files)})",
+                        run_action=f"WEB_UPLOAD_{len(uploaded_files)}_FILES",
+                        engine_mode=selected_engine,
+                        uploaded_files=uploaded_files,
+                    )
 
     # 3. Local Directory (local mode only)
     if in_sub_local is not None:
