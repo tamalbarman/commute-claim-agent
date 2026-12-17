@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import hashlib
+import html as html_lib
 import io
 import os
+import secrets
 import sys
 import tempfile
 import time
@@ -32,6 +34,8 @@ from src.gmail_oauth import (
     build_authorization_url,
     exchange_code_for_token,
     fetch_gmail_oauth_pdfs,
+    get_google_user_email,
+    get_google_user_profile,
     get_oauth_last_status,
     is_authenticated as is_google_authenticated,
     is_oauth_configured,
@@ -43,6 +47,7 @@ from src.ledger import (
     file_sha256,
     load_historical_claims_from_db,
     save_items_to_ledger,
+    tighten_permissions,
 )
 from src.logger import (
     current_local_datetime,
@@ -76,25 +81,80 @@ _load_env_file()
 PUBLIC_MODE = os.getenv("PUBLIC_MODE", "false").strip().lower() in ("1", "true", "yes")
 OAUTH_REDIRECT_URI = os.getenv("OAUTH_REDIRECT_URI", "").strip() or "http://localhost:8088"
 
-# Session-safe PKCE verifier cache keyed by OAuth `state` for web redirects
-_WEB_PKCE_CACHE: dict[str, tuple[float, str]] = {}
+# Server-wide PKCE verifier cache (persists across Streamlit reruns & OAuth redirect tabs)
+@st.cache_resource
+def _get_pkce_cache() -> dict[str, tuple[float, str]]:
+    return {}
+
+
+# Server-wide opaque session store so browser refresh (F5) keeps the user signed in
+@st.cache_resource
+def _get_auth_session_store() -> dict[str, dict]:
+    return {}
+
+
+def _save_auth_session(token_store: dict) -> str | None:
+    token_data = token_store.get("google_oauth_token")
+    if not token_data:
+        return None
+    store = _get_auth_session_store()
+    now = time.time()
+    expired = [k for k, v in store.items() if now - v.get("ts", 0) > 86400]
+    for k in expired:
+        store.pop(k, None)
+    sid = token_store.get("_auth_sid") or secrets.token_urlsafe(32)
+    store[sid] = {
+        "ts": now,
+        "google_oauth_token": token_data,
+        "google_user_profile": token_store.get("google_user_profile"),
+        "google_user_email": token_store.get("google_user_email"),
+    }
+    token_store["_auth_sid"] = sid
+    return sid
+
+
+def _restore_auth_session(sid: str | None, token_store: dict) -> bool:
+    if not sid:
+        return False
+    entry = _get_auth_session_store().get(sid)
+    if not entry or (time.time() - entry.get("ts", 0) > 86400):
+        _get_auth_session_store().pop(sid, None)
+        return False
+    token_store["_auth_sid"] = sid
+    token_store["google_oauth_token"] = entry["google_oauth_token"]
+    if entry.get("google_user_profile"):
+        token_store["google_user_profile"] = entry["google_user_profile"]
+    if entry.get("google_user_email"):
+        token_store["google_user_email"] = entry["google_user_email"]
+    return True
+
+
+def _destroy_auth_session(token_store: dict | None) -> None:
+    if token_store is not None:
+        sid = token_store.pop("_auth_sid", None)
+        if sid:
+            _get_auth_session_store().pop(sid, None)
+        token_store.pop("google_oauth_token", None)
+        token_store.pop("google_user_email", None)
+        token_store.pop("google_user_profile", None)
 
 
 def _cache_pkce_state(state: str, code_verifier: str) -> None:
+    cache = _get_pkce_cache()
     now = time.time()
-    expired = [k for k, (ts, _) in _WEB_PKCE_CACHE.items() if now - ts > 600]
+    expired = [k for k, (ts, _) in cache.items() if now - ts > 600]
     for k in expired:
-        _WEB_PKCE_CACHE.pop(k, None)
-    if len(_WEB_PKCE_CACHE) >= 500:
-        oldest_key = min(_WEB_PKCE_CACHE, key=lambda k: _WEB_PKCE_CACHE[k][0])
-        _WEB_PKCE_CACHE.pop(oldest_key, None)
-    _WEB_PKCE_CACHE[state] = (now, code_verifier)
+        cache.pop(k, None)
+    if len(cache) >= 500:
+        oldest_key = min(cache, key=lambda k: cache[k][0])
+        cache.pop(oldest_key, None)
+    cache[state] = (now, code_verifier)
 
 
 def _pop_pkce_verifier(state: str | None) -> str | None:
     if not state:
         return None
-    entry = _WEB_PKCE_CACHE.pop(state, None)
+    entry = _get_pkce_cache().pop(state, None)
     if not entry:
         return None
     ts, verifier = entry
@@ -120,7 +180,7 @@ else:
 st.set_page_config(
     page_title="Reimbursement Claim Assistant",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",
 )
 
 # Minimalist design system (Theme-adaptive for both Light & Dark / Black themes)
@@ -130,6 +190,24 @@ st.markdown(
     /* Global Typography & Spacing - inherit theme colors */
     html, body, [class*="css"] {
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+    [data-testid="stAppViewContainer"],
+    [data-testid="stMain"],
+    [data-testid="stMainBlockContainer"] {
+        max-width: 100% !important;
+        overflow-x: hidden !important;
+        box-sizing: border-box !important;
+    }
+    [data-testid="stVegaLiteChart"],
+    [data-testid="stArrowVegaLiteChart"],
+    [data-testid="stDataFrame"] {
+        max-width: 100% !important;
+        overflow-x: auto !important;
+    }
+    .subdued-box, .metric-card {
+        max-width: 100% !important;
+        box-sizing: border-box !important;
+        overflow-wrap: anywhere;
     }
     .main .block-container {
         padding-top: 2rem;
@@ -164,11 +242,12 @@ st.markdown(
         animation: tabFadeIn 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
     }
 
-    /* Minimalist Metric Cards - Adaptive & Animated */
+    /* Minimalist Metric Cards - Adaptive, Color-Accented & Animated */
     .metric-card {
         background: var(--secondary-background-color, rgba(128, 128, 128, 0.06));
-        border: 1px solid rgba(128, 128, 128, 0.2);
-        border-radius: 8px;
+        border: 1px solid rgba(128, 128, 128, 0.18);
+        border-top: 3px solid #3b82f6;
+        border-radius: 12px;
         padding: 18px 20px;
         margin-bottom: 10px;
         transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1),
@@ -176,10 +255,14 @@ st.markdown(
                     box-shadow 0.22s ease;
         will-change: transform, box-shadow;
     }
+    .metric-card.accent-indigo { border-top-color: #6366f1; }
+    .metric-card.accent-blue { border-top-color: #0ea5e9; }
+    .metric-card.accent-violet { border-top-color: #8b5cf6; }
+    .metric-card.accent-emerald { border-top-color: #10b981; }
     .metric-card:hover {
-        transform: translateY(-2px);
-        border-color: rgba(128, 128, 128, 0.35);
-        box-shadow: 0 6px 16px rgba(0, 0, 0, 0.05);
+        transform: translateY(-3px);
+        border-color: rgba(99, 102, 241, 0.4);
+        box-shadow: 0 10px 24px rgba(15, 23, 42, 0.08);
     }
     .metric-header {
         font-size: 11px;
@@ -281,16 +364,26 @@ st.markdown(
     .stButton > button,
     button[data-testid="baseButton-primary"],
     button[data-testid="baseButton-secondary"],
-    .stDownloadButton > button {
+    .stDownloadButton > button,
+    a[data-testid="stLinkButton"] {
         transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1) !important;
-        border-radius: 6px !important;
+        border-radius: 8px !important;
+        font-weight: 500 !important;
+    }
+    button[data-testid="baseButton-primary"],
+    .stDownloadButton > button[kind="primary"],
+    a[data-testid="stLinkButton"][kind="primary"] {
+        background: linear-gradient(135deg, #2563eb 0%, #4f46e5 100%) !important;
+        border: none !important;
+        box-shadow: 0 4px 14px rgba(37, 99, 235, 0.25) !important;
     }
     .stButton > button:hover,
     button[data-testid="baseButton-primary"]:hover,
     button[data-testid="baseButton-secondary"]:hover,
-    .stDownloadButton > button:hover {
+    .stDownloadButton > button:hover,
+    a[data-testid="stLinkButton"]:hover {
         transform: translateY(-1.5px);
-        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06) !important;
+        box-shadow: 0 6px 16px rgba(37, 99, 235, 0.18) !important;
     }
     .stButton > button:active,
     button[data-testid="baseButton-primary"]:active,
@@ -307,17 +400,62 @@ st.markdown(
         animation: tabFadeIn 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
     }
 
-    /* Subdued Info Box - Adaptive to theme */
+    /* Subdued Info Box - Adaptive to theme + Hero & Step Cards */
     .subdued-box {
         background: var(--secondary-background-color, rgba(128, 128, 128, 0.06));
-        border: 1px solid rgba(128, 128, 128, 0.2);
-        border-radius: 8px;
-        padding: 16px 20px;
+        border: 1px solid rgba(128, 128, 128, 0.18);
+        border-radius: 12px;
+        padding: 18px 20px;
         margin-bottom: 16px;
-        transition: border-color 0.2s ease;
+        transition: border-color 0.2s ease, box-shadow 0.2s ease;
     }
     .subdued-box:hover {
-        border-color: rgba(128, 128, 128, 0.3);
+        border-color: rgba(99, 102, 241, 0.35);
+    }
+    .hero-card {
+        background: linear-gradient(135deg, rgba(37, 99, 235, 0.08) 0%, rgba(99, 102, 241, 0.06) 100%);
+        border: 1px solid rgba(99, 102, 241, 0.25);
+        border-radius: 14px;
+        padding: 24px;
+        margin-bottom: 16px;
+    }
+    .pill-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 12px;
+    }
+    .provider-pill {
+        font-size: 11.5px;
+        font-weight: 500;
+        padding: 3px 10px;
+        border-radius: 9999px;
+        background: rgba(99, 102, 241, 0.12);
+        border: 1px solid rgba(99, 102, 241, 0.25);
+        color: var(--text-color, inherit);
+    }
+    .step-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+        gap: 10px;
+        margin-bottom: 16px;
+    }
+    .step-card {
+        background: var(--secondary-background-color, rgba(128, 128, 128, 0.05));
+        border: 1px solid rgba(128, 128, 128, 0.16);
+        border-radius: 10px;
+        padding: 12px 14px;
+        font-size: 13px;
+    }
+    .step-num {
+        display: inline-block;
+        font-size: 11px;
+        font-weight: 700;
+        color: #4f46e5;
+        background: rgba(79, 70, 229, 0.12);
+        border-radius: 9999px;
+        padding: 2px 8px;
+        margin-bottom: 4px;
     }
     .subdued-box-title {
         font-weight: 600;
@@ -331,14 +469,58 @@ st.markdown(
         opacity: 0.75;
         line-height: 1.5;
     }
+
+    /* Tablet (iPad) & Mobile (iPhone) Responsive Layout for Streamlit 1.68+ */
+    @media (max-width: 1024px) {
+        [data-testid="stMainBlockContainer"] {
+            padding: 1.25rem 1rem 2rem 1rem !important;
+            max-width: 100% !important;
+        }
+        [data-testid="stHorizontalBlock"] {
+            flex-wrap: wrap !important;
+            gap: 0.75rem !important;
+        }
+        [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+            min-width: 0 !important;
+            flex: 1 1 46% !important;
+            width: auto !important;
+        }
+        .stTabs [data-baseweb="tab-list"] {
+            overflow-x: auto;
+            flex-wrap: nowrap;
+            -webkit-overflow-scrolling: touch;
+        }
+        .stTabs [data-baseweb="tab"] {
+            font-size: 13px;
+            padding: 8px 12px;
+            white-space: nowrap;
+        }
+    }
+    @media (max-width: 768px) {
+        [data-testid="stMainBlockContainer"] {
+            padding: 1rem 0.75rem 2rem 0.75rem !important;
+        }
+        [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+            flex: 1 1 100% !important;
+            width: 100% !important;
+        }
+        .metric-card {
+            padding: 14px 16px;
+        }
+        .metric-val {
+            font-size: 22px;
+        }
+        .stButton > button,
+        .stDownloadButton > button,
+        a[data-testid="stLinkButton"] {
+            width: 100% !important;
+            min-height: 44px;
+        }
+    }
     </style>
     """,
     unsafe_allow_html=True,
 )
-
-# Ensure SQLite ledger exists on startup
-if not DB_PATH.exists():
-    ClaimLedger(DB_PATH).close()
 
 # Initialize Session State
 if "processed_items" not in st.session_state:
@@ -351,6 +533,7 @@ if PUBLIC_MODE and "code" in st.query_params:
     _cb_code = st.query_params.get("code")
     _cb_state = st.query_params.get("state")
     _verifier = _pop_pkce_verifier(_cb_state)
+    _new_sid: str | None = None
     if not _verifier:
         st.session_state._oauth_flash = (
             False,
@@ -364,8 +547,43 @@ if PUBLIC_MODE and "code" in st.query_params:
             code_verifier=_verifier,
         )
         st.session_state._oauth_flash = (_ok, _msg)
+        if _ok and OAUTH_TOKEN_STORE is not None:
+            get_google_user_profile(token_store=OAUTH_TOKEN_STORE)
+            _new_sid = _save_auth_session(OAUTH_TOKEN_STORE)
     st.query_params.clear()
+    if _new_sid:
+        st.query_params["sid"] = _new_sid
     st.rerun()
+
+# Restore session across browser refresh (F5) via opaque ?sid= token
+if PUBLIC_MODE and OAUTH_TOKEN_STORE is not None and not OAUTH_TOKEN_STORE.get("google_oauth_token"):
+    _q_sid = st.query_params.get("sid")
+    if _q_sid and not _restore_auth_session(_q_sid, OAUTH_TOKEN_STORE):
+        st.query_params.clear()
+
+# In PUBLIC_MODE, route each signed-in user to their own persistent isolated workspace
+# so they pick up right where they left off across logouts and logins.
+CURRENT_USER_EMAIL: str | None = None
+CURRENT_USER_PROFILE: dict | None = None
+IS_AUTHENTICATED = is_google_authenticated(token_store=OAUTH_TOKEN_STORE)
+if PUBLIC_MODE and IS_AUTHENTICATED:
+    CURRENT_USER_PROFILE = get_google_user_profile(token_store=OAUTH_TOKEN_STORE)
+    CURRENT_USER_EMAIL = CURRENT_USER_PROFILE.get("email") if CURRENT_USER_PROFILE else get_google_user_email(token_store=OAUTH_TOKEN_STORE)
+    if CURRENT_USER_EMAIL:
+        _user_hash = hashlib.sha256(CURRENT_USER_EMAIL.encode("utf-8")).hexdigest()[:16]
+        _user_root = PROJECT_ROOT / "data" / "users" / _user_hash
+        DB_PATH = _user_root / "claims.db"
+        DATA_DIR = _user_root / "data"
+        OUTPUT_DIR = _user_root / "claims"
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        tighten_permissions(_user_root, is_dir=True)
+        tighten_permissions(DATA_DIR, is_dir=True)
+        tighten_permissions(OUTPUT_DIR, is_dir=True)
+
+# Ensure SQLite ledger exists for the active workspace
+if not DB_PATH.exists():
+    ClaimLedger(DB_PATH).close()
 
 
 def extract_from_pdf_stream(
@@ -398,6 +616,7 @@ def run_ingestion_pipeline(
     file_paths: list[Path] | None = None,
     uploaded_files: list | None = None,
     fetch_fn=None,
+    category_filter: str = "all",
 ) -> None:
     """Runs ingestion with live step-by-step progress, completion status, and persistent state."""
     run_ctx = start_lifecycle_run(action=run_action, source="web")
@@ -447,15 +666,17 @@ def run_ingestion_pipeline(
                 cache_hits = 0
                 for idx, (fname, stream_or_path, digest) in enumerate(docs_to_parse, start=1):
                     if digest in cached_by_hash:
-                        cache_hits += 1
-                        progress_bar.progress(
-                            idx / total_docs,
-                            text=f"Cached {idx}/{total_docs}: {fname}",
-                        )
                         cached = dict(cached_by_hash[digest])
-                        cached["source_file"] = fname
-                        parsed_list.append(cached)
-                        continue
+                        # Re-extract commute receipts if route locations weren't captured previously
+                        if not (cached.get("category") == "commute" and not cached.get("pickup")):
+                            cache_hits += 1
+                            progress_bar.progress(
+                                idx / total_docs,
+                                text=f"Cached {idx}/{total_docs}: {fname}",
+                            )
+                            cached["source_file"] = fname
+                            parsed_list.append(cached)
+                            continue
 
                     progress_bar.progress(
                         idx / total_docs,
@@ -471,6 +692,12 @@ def run_ingestion_pipeline(
                 progress_bar.progress(1.0, text=f"Completed {total_docs}/{total_docs} file(s).")
             else:
                 st.write("No matching PDF receipts found for this selection.")
+
+            if category_filter in ("commute", "broadband") and parsed_list:
+                parsed_list = [
+                    r for r in parsed_list
+                    if str(r.get("category", "")).lower() == category_filter
+                ]
 
             elapsed = round(time.perf_counter() - started_at, 2)
             total_inr = float(sum((r.get("amount_inr", 0.0) for r in parsed_list)))
@@ -523,43 +750,52 @@ def run_ingestion_pipeline(
 # Sidebar: Engine & Services
 # ==========================================
 with st.sidebar:
-    st.markdown("### Settings")
-    st.markdown("**Extraction Engine**")
     cloud_status = check_cloud_llm_status()
-    eng_status = check_ollama_status()
-    engine_choice = st.radio(
-        "Parser Selection:",
-        [
-            "Deterministic Rule Engine (Recommended)",
-            "Smart Hybrid (Rules + LLM Fallback)",
-            "Cloud / Local LLM",
-        ],
-        index=0,
-        help=(
-            "Rule Engine is instant and 100% deterministic. "
-            "Smart Hybrid runs instant rules first and only calls the LLM if a receipt is unknown. "
-            "Cloud / Local LLM runs AI (Gemini/Groq free tier or local Ollama) on every uncached receipt."
-        ),
-        label_visibility="collapsed",
-    )
-    if "Smart Hybrid" in engine_choice:
-        selected_engine = "hybrid"
-    elif "LLM" in engine_choice:
-        selected_engine = "ollama"
-    else:
-        selected_engine = "rule"
-
-    if selected_engine in ("ollama", "hybrid"):
+    if PUBLIC_MODE:
+        st.markdown("### Assistant Info")
         if cloud_status["online"]:
-            st.caption(f"Status: Cloud LLM Ready ({cloud_status['provider']}: `{cloud_status['model']}`)")
-        elif eng_status["available"] and eng_status["has_model"]:
-            st.caption(f"Status: Local Ollama Active (`{eng_status['model']}`)")
-        elif eng_status["available"]:
-            st.caption(f"Warning: Local model `{eng_status['model']}` not found.")
+            selected_engine = "hybrid"
+            st.caption(f"Extraction: Smart AI-Assisted (`{cloud_status['provider']}`)")
         else:
-            st.caption("Status: No LLM active (Rule Engine fallback active)")
+            selected_engine = "rule"
+            st.caption("Extraction: Instant Rule Engine")
     else:
-        st.caption("Status: Deterministic Rule Engine Active")
+        st.markdown("### Settings")
+        st.markdown("**Extraction Engine**")
+        eng_status = check_ollama_status()
+        engine_choice = st.radio(
+            "Parser Selection:",
+            [
+                "Deterministic Rule Engine (Recommended)",
+                "Smart Hybrid (Rules + LLM Fallback)",
+                "Cloud / Local LLM",
+            ],
+            index=0,
+            help=(
+                "Rule Engine is instant and 100% deterministic. "
+                "Smart Hybrid runs instant rules first and only calls the LLM if a receipt is unknown. "
+                "Cloud / Local LLM runs AI (Gemini/Groq free tier or local Ollama) on every uncached receipt."
+            ),
+            label_visibility="collapsed",
+        )
+        if "Smart Hybrid" in engine_choice:
+            selected_engine = "hybrid"
+        elif "LLM" in engine_choice:
+            selected_engine = "ollama"
+        else:
+            selected_engine = "rule"
+
+        if selected_engine in ("ollama", "hybrid"):
+            if cloud_status["online"]:
+                st.caption(f"Status: Cloud LLM Ready ({cloud_status['provider']}: `{cloud_status['model']}`)")
+            elif eng_status["available"] and eng_status["has_model"]:
+                st.caption(f"Status: Local Ollama Active (`{eng_status['model']}`)")
+            elif eng_status["available"]:
+                st.caption(f"Warning: Local model `{eng_status['model']}` not found.")
+            else:
+                st.caption("Status: No LLM active (Rule Engine fallback active)")
+        else:
+            st.caption("Status: Deterministic Rule Engine Active")
 
     st.markdown("---")
     st.markdown("**Supported Services**")
@@ -569,50 +805,176 @@ with st.sidebar:
     )
     if PUBLIC_MODE:
         st.markdown("---")
-        st.caption("Privacy: Ephemeral browser session. Your PDFs and tokens are never shared.")
+        if CURRENT_USER_PROFILE:
+            st.markdown(f"**{CURRENT_USER_PROFILE.get('name', 'User')}**")
+            st.caption(f"`{CURRENT_USER_PROFILE.get('email', '')}`")
+        elif CURRENT_USER_EMAIL:
+            st.caption(f"Signed in as: `{CURRENT_USER_EMAIL}`")
+        st.caption("Privacy: Your synced receipts and analytics are isolated to your Google account.")
+
+# ==========================================
+# Production Login Gate (PUBLIC_MODE when not signed in)
+# ==========================================
+if PUBLIC_MODE and not IS_AUTHENTICATED:
+    st.markdown(
+        """
+        <style>
+        [data-testid="stSidebar"], [data-testid="collapsedControl"] { display: none !important; }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    _, col_center, _ = st.columns([1, 2.4, 1])
+    with col_center:
+        st.title("Reimbursement Claim Assistant")
+        st.caption("Automated Gmail receipt sync, spending analytics, and 15-day HR claim packages.")
+
+        if "_oauth_flash" in st.session_state:
+            _f_ok, _f_msg = st.session_state.pop("_oauth_flash")
+            if _f_ok:
+                st.success(_f_msg)
+            else:
+                st.error(_f_msg)
+
+        st.markdown(
+            """
+            <div class="hero-card">
+                <div class="subdued-box-title" style="font-size: 17px; margin-bottom: 10px;">
+                    Sign in to Your Claim Workspace
+                </div>
+                <div class="subdued-box-desc" style="font-size: 14px; opacity: 0.88;">
+                    • <strong>Auto-Discover Receipts:</strong> Searches Gmail for ride &amp; broadband PDFs automatically.<br>
+                    • <strong>Smart Calculations:</strong> Extracts amounts, GST splits, and start-to-end ride routes.<br>
+                    • <strong>15-Day .zip Packages:</strong> Downloads organized PDFs + Excel &amp; CSV reports in one click.<br>
+                    • <strong>Resume Anytime:</strong> Your synced history stays isolated to your Google account.
+                </div>
+                <div class="pill-row">
+                    <span class="provider-pill">Uber</span>
+                    <span class="provider-pill">Ola</span>
+                    <span class="provider-pill">Rapido</span>
+                    <span class="provider-pill">Yatri Sathi</span>
+                    <span class="provider-pill">inDrive</span>
+                    <span class="provider-pill">Snap-E</span>
+                    <span class="provider-pill">JioFiber</span>
+                    <span class="provider-pill">Airtel</span>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        if not is_oauth_configured():
+            st.warning("Google OAuth is not configured on this server yet. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in App Secrets.")
+        else:
+            _pkce_tmp: dict = {}
+            auth_url = build_authorization_url(redirect_uri=OAUTH_REDIRECT_URI, pkce_store=_pkce_tmp)
+            _cache_pkce_state(_pkce_tmp["oauth_state"], _pkce_tmp["oauth_code_verifier"])
+            st.link_button("Sign in with Google", auth_url, type="primary", use_container_width=True)
+
+        st.markdown(
+            """
+            <div style="text-align: center; opacity: 0.65; font-size: 12px; margin-top: 12px;">
+                Read-only Gmail access (<code>gmail.readonly</code>) · Zero passwords · Log out anytime
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    st.stop()
 
 # ==========================================
 # Top Header
 # ==========================================
-c_title, c_badge = st.columns([4, 1])
+c_title, c_badge, c_logout = st.columns([4, 2, 1])
 with c_title:
     st.title("Reimbursement Claim Assistant")
     st.caption("Receipt synchronization, spending analytics, and HR reimbursement packages.")
 with c_badge:
     st.write("")
-    if is_google_authenticated(token_store=OAUTH_TOKEN_STORE):
+    if IS_AUTHENTICATED:
+        if CURRENT_USER_PROFILE:
+            _u_name = html_lib.escape(CURRENT_USER_PROFILE.get("name", "User"))
+            _u_email = html_lib.escape(CURRENT_USER_PROFILE.get("email", ""))
+            st.markdown(
+                f'<div style="padding-top: 2px;">'
+                f'<span class="status-badge online"><span class="status-dot online"></span>{_u_name}</span>'
+                f'<div style="font-size: 11px; opacity: 0.65; margin-top: 2px; overflow-wrap: anywhere;">{_u_email}</div>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+        else:
+            _badge_text = html_lib.escape(CURRENT_USER_EMAIL or "Google Connected")
+            st.markdown(
+                f'<div style="padding-top: 6px;">'
+                f'<span class="status-badge online"><span class="status-dot online"></span>{_badge_text}</span>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+    else:
         st.markdown(
-            '<div style="text-align: right; padding-top: 10px;">'
-            '<span class="status-badge online"><span class="status-dot online"></span>Google Connected</span>'
+            '<div style="padding-top: 10px;">'
+            '<span class="status-badge offline"><span class="status-dot offline"></span>Offline Mode</span>'
             '</div>',
             unsafe_allow_html=True,
         )
-    else:
-        _offline_label = "Not Connected" if PUBLIC_MODE else "Offline Mode"
-        st.markdown(
-            f'<div style="text-align: right; padding-top: 10px;">'
-            f'<span class="status-badge offline"><span class="status-dot offline"></span>{_offline_label}</span>'
-            f'</div>',
-            unsafe_allow_html=True,
-        )
+with c_logout:
+    st.write("")
+    if IS_AUTHENTICATED and PUBLIC_MODE and st.button("Log out", key="btn_top_logout"):
+        _destroy_auth_session(OAUTH_TOKEN_STORE)
+        st.session_state.processed_items = []
+        st.session_state.last_run_summary = None
+        st.query_params.clear()
+        st.rerun()
 
 # ==========================================
 # Navigation Tabs
 # ==========================================
-tab_sync, tab_analytics, tab_reports, tab_logs = st.tabs(
-    [
-        "Sync & Ingestion",
-        "Spending Analytics",
-        "Reimbursement Reports",
-        "Audit Logs",
-    ]
-)
+if PUBLIC_MODE:
+    tab_sync, tab_analytics, tab_reports = st.tabs(
+        [
+            "Sync & Ingestion",
+            "Spending Analytics",
+            "Reimbursement Reports",
+        ]
+    )
+    tab_logs = None
+else:
+    tab_sync, tab_analytics, tab_reports, tab_logs = st.tabs(
+        [
+            "Sync & Ingestion",
+            "Spending Analytics",
+            "Reimbursement Reports",
+            "Audit Logs",
+        ]
+    )
 
 # ----------------------------------------------------
 # TAB 1: Sync & Ingestion
 # ----------------------------------------------------
 with tab_sync:
     if PUBLIC_MODE:
+        st.markdown(
+            """
+            <div class="step-grid">
+                <div class="step-card">
+                    <span class="step-num">STEP 1</span><br>
+                    <strong>Choose Window &amp; Type</strong><br>
+                    <span style="opacity:0.75;">Pick 15/30 days &amp; Rides or Wi-Fi</span>
+                </div>
+                <div class="step-card">
+                    <span class="step-num">STEP 2</span><br>
+                    <strong>Sync Invoices</strong><br>
+                    <span style="opacity:0.75;">Auto-extracts fares, GST &amp; routes</span>
+                </div>
+                <div class="step-card">
+                    <span class="step-num">STEP 3</span><br>
+                    <strong>Download .zip Package</strong><br>
+                    <span style="opacity:0.75;">PDFs + Excel ready for HR</span>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
         st.markdown("#### Google Workspace Sync")
         st.caption("Sign in with Google to sync and parse your commute & broadband receipts.")
         in_sub_google = st.container()
@@ -725,7 +1087,7 @@ with tab_sync:
             st.markdown(
                 """
                 <div class="subdued-box">
-                    <div style="display: flex; justify-content: space-between; align-items: center;">
+                    <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;">
                         <div>
                             <div class="subdued-box-title">Google Account: Connected</div>
                             <div class="subdued-box-desc">Ready to query inbox for commute receipts and broadband bills.</div>
@@ -737,7 +1099,7 @@ with tab_sync:
                 unsafe_allow_html=True,
             )
 
-            c_win, c_act, c_disc = st.columns([2, 1, 1])
+            c_win, c_type, c_act, c_disc = st.columns([2, 1.6, 1, 1])
             with c_win:
                 oa_preset = st.selectbox(
                     "Search Window:",
@@ -750,6 +1112,22 @@ with tab_sync:
                     ],
                     key="oa_preset_win",
                 )
+            with c_type:
+                oa_type = st.selectbox(
+                    "Receipt Type:",
+                    [
+                        "All (Rides & Wi-Fi)",
+                        "Rides / Commute Only",
+                        "Broadband / Wi-Fi Only",
+                    ],
+                    key="oa_type_filter",
+                )
+                if "Rides" in oa_type:
+                    sync_cat_filter = "commute"
+                elif "Broadband" in oa_type:
+                    sync_cat_filter = "broadband"
+                else:
+                    sync_cat_filter = "all"
             with c_act:
                 st.write("")
                 st.write("")
@@ -759,6 +1137,8 @@ with tab_sync:
                 st.write("")
                 if st.button("Disconnect", key="btn_disc_oauth"):
                     revoke_oauth_access(token_store=OAUTH_TOKEN_STORE)
+                    _destroy_auth_session(OAUTH_TOKEN_STORE)
+                    st.query_params.clear()
                     st.info("Google Account disconnected.")
                     st.rerun()
 
@@ -777,14 +1157,16 @@ with tab_sync:
 
                 invoices_sync_dir = OUTPUT_DIR / f"sync_oauth_{date.today().isoformat()}" / "invoices"
                 run_ingestion_pipeline(
-                    source_label=f"Gmail Sync ({oa_preset})",
+                    source_label=f"Gmail Sync ({oa_preset} · {oa_type})",
                     run_action=f"WEB_GMAIL_SYNC_{oa_preset.replace(' ', '_')}",
                     engine_mode=selected_engine,
+                    category_filter=sync_cat_filter,
                     fetch_fn=lambda: fetch_gmail_oauth_pdfs(
                         start_date=start_fetch,
                         end_date=now_dt,
                         out_dir=invoices_sync_dir,
                         token_store=OAUTH_TOKEN_STORE,
+                        category_filter=sync_cat_filter,
                     ),
                 )
 
@@ -830,14 +1212,14 @@ with tab_sync:
                 st.markdown(
                     f"""
                     <div class="subdued-box" style="margin-bottom: 0;">
-                        <div style="display: flex; justify-content: space-between; align-items: center;">
+                        <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;">
                             <div>
                                 <div class="subdued-box-title">
                                     <span class="status-dot online" style="margin-right: 6px;"></span>
-                                    Done — {summary['source']}
+                                    Done — {html_lib.escape(str(summary['source']))}
                                 </div>
                                 <div class="subdued-box-desc">
-                                    Processed <strong>{summary['count']}</strong> receipt(s) (Total: ₹{summary['total_inr']:,.2f}) in <strong>{summary['duration']}s</strong> using {summary['engine']} at {summary['completed_at']}.
+                                    Processed <strong>{summary['count']}</strong> receipt(s) (Total: ₹{summary['total_inr']:,.2f}) in <strong>{summary['duration']}s</strong> using {html_lib.escape(str(summary['engine']))} at {html_lib.escape(str(summary['completed_at']))}.
                                 </div>
                             </div>
                             <span class="status-badge online">Complete</span>
@@ -938,6 +1320,8 @@ with tab_analytics:
                         "Month": month_str,
                         "Category": str(item.get("category", "commute")).title(),
                         "Provider": str(item.get("provider", "Unknown")),
+                        "From": item.get("pickup") or item.get("account_id") or "-",
+                        "To": item.get("drop") or item.get("billing_period") or "-",
                         "Amount": amt,
                         "Invoice_ID": item.get("invoice_id") or "-",
                         "Has_GSTIN": has_gstin,
@@ -960,7 +1344,7 @@ with tab_analytics:
                 with k1:
                     st.markdown(
                         f"""
-                        <div class="metric-card">
+                        <div class="metric-card accent-indigo">
                             <div class="metric-header">Total Spend</div>
                             <div class="metric-val">₹{total_spent:,.2f}</div>
                             <div class="metric-sub">{len(df_spend)} total records</div>
@@ -971,7 +1355,7 @@ with tab_analytics:
                 with k2:
                     st.markdown(
                         f"""
-                        <div class="metric-card">
+                        <div class="metric-card accent-blue">
                             <div class="metric-header">Commute</div>
                             <div class="metric-val">₹{commute_spent:,.2f}</div>
                             <div class="metric-sub">{len(df_spend[df_spend['Category'] == 'Commute'])} rides</div>
@@ -982,7 +1366,7 @@ with tab_analytics:
                 with k3:
                     st.markdown(
                         f"""
-                        <div class="metric-card">
+                        <div class="metric-card accent-violet">
                             <div class="metric-header">Broadband</div>
                             <div class="metric-val">₹{broadband_spent:,.2f}</div>
                             <div class="metric-sub">{len(df_spend[df_spend['Category'] == 'Broadband'])} recharges</div>
@@ -993,7 +1377,7 @@ with tab_analytics:
                 with k4:
                     st.markdown(
                         f"""
-                        <div class="metric-card">
+                        <div class="metric-card accent-emerald">
                             <div class="metric-header">Tax Invoice (GST)</div>
                             <div class="metric-val">₹{reimbursable_gst:,.2f}</div>
                             <div class="metric-sub">₹{personal_pocket:,.2f} passenger receipts</div>
@@ -1078,7 +1462,7 @@ with tab_analytics:
                 display_df["Tax Status"] = display_df["Has_GSTIN"].map(lambda x: "GST Invoice" if x else "Passenger Ticket")
 
                 st.dataframe(
-                    display_df[["Date", "Category", "Provider", "Invoice_ID", "Amount (INR)", "Tax Status", "Source_File"]],
+                    display_df[["Date", "Category", "Provider", "From", "To", "Invoice_ID", "Amount (INR)", "Tax Status", "Source_File"]],
                     width="stretch",
                     hide_index=True,
                 )
@@ -1095,12 +1479,19 @@ with tab_reports:
     if not items_to_export:
         st.info("No claims currently loaded. Ingest receipts or connect Google Workspace.")
     else:
-        c_exp_l, c_exp_r = st.columns([3, 1])
+        c_exp_l, c_exp_cat, c_exp_r = st.columns([2, 1.5, 1])
         with c_exp_l:
             rep_period = st.selectbox(
                 "Report Period:",
                 ["All Dates", "Current Month", "Last 15 Days", "Last 30 Days", "Custom Date Range"],
+                index=2 if PUBLIC_MODE else 0,
                 key="rep_period_select",
+            )
+        with c_exp_cat:
+            rep_cat = st.selectbox(
+                "Category:",
+                ["All (Rides & Wi-Fi)", "Rides / Commute Only", "Broadband / Wi-Fi Only"],
+                key="rep_cat_select",
             )
         with c_exp_r:
             st.write("")
@@ -1137,6 +1528,10 @@ with tab_reports:
             end_date=end_dt,
             mask_account=mask_opt,
         )
+        if "Rides" in rep_cat:
+            verified = [r for r in verified if r.get("category") == "commute"]
+        elif "Broadband" in rep_cat:
+            verified = [r for r in verified if r.get("category") == "broadband"]
 
         if not verified:
             st.warning("No valid claims found.")
@@ -1240,13 +1635,11 @@ with tab_reports:
                 )
 
 # ----------------------------------------------------
-# TAB 4: Audit Logs
+# TAB 4: Audit Logs (local mode only)
 # ----------------------------------------------------
-with tab_logs:
-    st.markdown("#### Audit & Execution Logs")
-    if PUBLIC_MODE:
-        st.info("Server-wide audit logs are disabled in Public Mode to protect user privacy.")
-    else:
+if tab_logs is not None:
+    with tab_logs:
+        st.markdown("#### Audit & Execution Logs")
         st.caption("Execution lifecycles, user context, host runtime, and module logs.")
 
         recent_runs = get_recent_lifecycle_runs(limit=25)

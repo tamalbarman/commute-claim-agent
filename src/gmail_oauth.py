@@ -32,12 +32,22 @@ TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
 REVOKE_ENDPOINT = "https://oauth2.googleapis.com/revoke"
 GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me"
 
-READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
+READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly openid email profile"
 MAX_PDF_BYTES = 15 * 1024 * 1024
 
 
 def get_oauth_client_config() -> dict | None:
-    """Loads Google OAuth Client ID and Secret from credentials.json or .env."""
+    """Loads Google OAuth Client ID and Secret from env/secrets or credentials.json."""
+    cid = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+    csecret = os.environ.get("GOOGLE_CLIENT_SECRET", "").strip()
+    if cid and csecret:
+        redirect = os.environ.get("OAUTH_REDIRECT_URI", "").strip() or "http://localhost:8088"
+        return {
+            "client_id": cid,
+            "client_secret": csecret,
+            "redirect_uris": [redirect],
+        }
+
     if CREDENTIALS_FILE.exists():
         tighten_permissions(CREDENTIALS_FILE, is_dir=False)
         try:
@@ -54,14 +64,6 @@ def get_oauth_client_config() -> dict | None:
         except Exception as exc:
             logger.warning("Could not parse credentials.json: %s", exc)
 
-    cid = os.environ.get("GOOGLE_CLIENT_ID")
-    csecret = os.environ.get("GOOGLE_CLIENT_SECRET")
-    if cid and csecret:
-        return {
-            "client_id": cid,
-            "client_secret": csecret,
-            "redirect_uris": ["http://localhost:8088"],
-        }
     return None
 
 
@@ -687,6 +689,66 @@ def authenticate_interactive(port: int = 8088, timeout_seconds: int = 120) -> bo
     return False
 
 
+def _format_name_from_email(email_addr: str) -> str:
+    local = email_addr.split("@", 1)[0]
+    parts = [p for p in re.split(r"[._\-+]+", local) if p and not p.isdigit()]
+    return " ".join(p.capitalize() for p in parts) if parts else email_addr
+
+
+def get_google_user_profile(token_store: dict | None = None) -> dict | None:
+    """Returns {'email': ..., 'name': ..., 'picture': ...} for the authenticated Google user."""
+    if token_store is not None and token_store.get("google_user_profile"):
+        return token_store["google_user_profile"]
+
+    access_token = get_valid_access_token(token_store=token_store)
+    if not access_token:
+        return None
+
+    headers = {"Authorization": f"Bearer {access_token}"}
+    email_addr = ""
+    name = ""
+    picture = ""
+
+    # 1. Try standard OIDC userinfo endpoint (available when openid/profile/email scopes are granted)
+    try:
+        resp = requests.get("https://www.googleapis.com/oauth2/v3/userinfo", headers=headers, timeout=8)
+        if resp.status_code == 200:
+            info = resp.json()
+            email_addr = (info.get("email") or "").strip().lower()
+            name = (info.get("name") or "").strip()
+            picture = (info.get("picture") or "").strip()
+    except Exception as exc:
+        logger.debug("OIDC userinfo lookup skipped: %s", exc)
+
+    # 2. Fallback to Gmail profile endpoint for emailAddress
+    if not email_addr:
+        try:
+            resp = requests.get(f"{GMAIL_API_BASE}/profile", headers=headers, timeout=10)
+            if resp.status_code == 200:
+                email_addr = (resp.json().get("emailAddress") or "").strip().lower()
+        except Exception as exc:
+            logger.warning("Could not fetch Google user profile: %s", exc)
+
+    if not email_addr:
+        return None
+
+    profile = {
+        "email": email_addr,
+        "name": name or _format_name_from_email(email_addr),
+        "picture": picture,
+    }
+    if token_store is not None:
+        token_store["google_user_profile"] = profile
+        token_store["google_user_email"] = email_addr
+    return profile
+
+
+def get_google_user_email(token_store: dict | None = None) -> str | None:
+    """Returns the authenticated user's Gmail address."""
+    profile = get_google_user_profile(token_store=token_store)
+    return profile.get("email") if profile else None
+
+
 def revoke_oauth_access(token_store: dict | None = None) -> tuple[bool, str]:
     """Revokes the current token at Google and removes it from token_store or token.json."""
     data = get_token_data(token_store=token_store)
@@ -702,6 +764,8 @@ def revoke_oauth_access(token_store: dict | None = None) -> tuple[bool, str]:
 
     if token_store is not None:
         token_store.pop("google_oauth_token", None)
+        token_store.pop("google_user_email", None)
+        token_store.pop("google_user_profile", None)
         return True, "Google OAuth access revoked and session token cleared."
 
     if TOKEN_FILE.exists():
@@ -715,6 +779,7 @@ def fetch_gmail_oauth_pdfs(
     end_date: datetime,
     out_dir: Path,
     token_store: dict | None = None,
+    category_filter: str = "all",
 ) -> list[Path]:
     """Searches and downloads commute/broadband PDF receipts via the official Gmail REST API."""
     access_token = get_valid_access_token(token_store=token_store)
@@ -732,9 +797,14 @@ def fetch_gmail_oauth_pdfs(
     after_str = start_date.strftime("%Y/%m/%d")
     # before is exclusive in Gmail search, so add 1 day to include end_date
     before_str = (end_date + timedelta(days=1)).strftime("%Y/%m/%d")
-    broadband_keywords = ("jio", "jiofiber", "airtel", "act fibernet", "bsnl", "hathway", "broadband", "wifi")
-    all_keywords = tuple(dict.fromkeys(COMMUTE_KEYWORDS + broadband_keywords))
-    query_parts = " OR ".join(f'"{k}"' for k in all_keywords)
+    broadband_keywords = ("jio", "jiofiber", "airtel", "act fibernet", "bsnl", "hathway", "broadband", "wifi", "fiber")
+    if category_filter == "commute":
+        selected_keywords = COMMUTE_KEYWORDS
+    elif category_filter == "broadband":
+        selected_keywords = broadband_keywords + ("invoice", "receipt", "bill", "statement")
+    else:
+        selected_keywords = tuple(dict.fromkeys(COMMUTE_KEYWORDS + broadband_keywords))
+    query_parts = " OR ".join(f'"{k}"' for k in selected_keywords)
     gmail_query = f"after:{after_str} before:{before_str} filename:pdf ({query_parts})"
 
     logger.info("Searching Gmail with query: %s", gmail_query)
@@ -749,8 +819,14 @@ def fetch_gmail_oauth_pdfs(
         )
 
         if resp.status_code == 403:
+            err_detail = ""
+            try:
+                err_detail = resp.json().get("error", {}).get("message", "")
+            except Exception:
+                err_detail = resp.text
+
             proj_id = ""
-            if CREDENTIALS_FILE.exists():
+            if not os.environ.get("GOOGLE_CLIENT_ID") and CREDENTIALS_FILE.exists():
                 try:
                     c_data = json.loads(CREDENTIALS_FILE.read_text(encoding="utf-8"))
                     c_info = c_data.get("installed") or c_data.get("web") or {}
@@ -758,23 +834,23 @@ def fetch_gmail_oauth_pdfs(
                 except Exception:
                     pass
 
-            enable_url = (
-                f"https://console.cloud.google.com/apis/library/gmail.googleapis.com?project={proj_id}"
-                if proj_id
-                else "https://console.cloud.google.com/apis/library/gmail.googleapis.com"
-            )
-
-            err_detail = ""
-            try:
-                err_detail = resp.json().get("error", {}).get("message", "")
-            except Exception:
-                err_detail = resp.text
-
-            msg = (
-                f"The Gmail API is disabled or not activated in your Google Cloud Project ('{proj_id or 'current'}').\n\n"
-                f"👉 Click here to enable it (100% Free, 1-Click):\n{enable_url}\n\n"
-                "Once enabled on Google Cloud, click 'Sync via Gmail API' again!"
-            )
+            if "insufficient" in err_detail.lower() or "scope" in err_detail.lower():
+                msg = (
+                    "Gmail read-only permission was not granted on the Google consent screen.\n\n"
+                    "Please click **Log out**, click **Sign in with Google** again, and make sure you **check the box** "
+                    "to allow viewing your email messages."
+                )
+            else:
+                enable_url = (
+                    f"https://console.cloud.google.com/apis/library/gmail.googleapis.com?project={proj_id}"
+                    if proj_id
+                    else "https://console.cloud.google.com/apis/library/gmail.googleapis.com"
+                )
+                msg = (
+                    f"Google returned 403 Forbidden: {err_detail or 'Access denied'}.\n\n"
+                    f"If the Gmail API is not enabled on this OAuth client's project, enable it here (100% Free):\n{enable_url}\n\n"
+                    "Once enabled (or after granting the Gmail permission checkbox), click 'Sync Invoices' again!"
+                )
             logger.error("Gmail API 403 Forbidden: %s | Detail: %s", msg, err_detail)
             raise PermissionError(msg)
 

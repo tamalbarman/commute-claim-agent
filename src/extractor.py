@@ -434,7 +434,7 @@ def _extract_route_locations(doc_text: str) -> tuple[str | None, str | None]:
     if m_drop:
         drop = _clean_location(m_drop.group(1))
 
-    # Fallback: "Route: Place A -> Place B" or "Place A → Place B"
+    # Fallback 1: "Route: Place A -> Place B" or "Place A → Place B"
     if not pickup or not drop:
         m_route = re.search(
             r"(?:route|trip)?\s*[:\-]?\s*([A-Za-z0-9][^\n\r→]{2,60}?)\s*(?:->|→)\s*([A-Za-z0-9][^\n\r]{2,60})",
@@ -444,6 +444,41 @@ def _extract_route_locations(doc_text: str) -> tuple[str | None, str | None]:
         if m_route:
             pickup = pickup or _clean_location(m_route.group(1))
             drop = drop or _clean_location(m_route.group(2))
+
+    # Fallback 2: Timestamp-prefixed address lines (e.g. Uber: "5:29 PM\n<Pickup>\n5:56 PM\n<Drop>")
+    if not pickup or not drop:
+        lines = [ln.strip() for ln in doc_text.splitlines() if ln.strip()]
+        time_re = re.compile(r"^\d{1,2}:\d{2}\s*(?:AM|PM)$", re.I)
+        timed_locs: list[str] = []
+        for idx, ln in enumerate(lines[:-1]):
+            if time_re.match(ln):
+                nxt = lines[idx + 1]
+                if not time_re.match(nxt) and len(nxt) >= 5 and any(c.isalpha() for c in nxt):
+                    cleaned = _clean_location(nxt)
+                    if cleaned:
+                        timed_locs.append(cleaned)
+        if len(timed_locs) >= 2:
+            pickup = pickup or timed_locs[0]
+            drop = drop or timed_locs[-1]
+
+    # Fallback 3: Multi-comma address lines (e.g. Rapido receipts)
+    if not pickup or not drop:
+        lines = [ln.strip() for ln in doc_text.splitlines() if ln.strip()]
+        skip_words = (
+            "document", "invoice", "rapido", "uber", "ola", "commission",
+            "passenger", "issued", "selected price", "estimate", "gst",
+            "tax", "disclaimer", "http", "support", "note:",
+        )
+        addr_lines: list[str] = []
+        for ln in lines:
+            low = ln.lower()
+            if ln.count(",") >= 2 and 12 <= len(ln) <= 180 and not any(w in low for w in skip_words):
+                cleaned = _clean_location(ln)
+                if cleaned:
+                    addr_lines.append(cleaned)
+        if len(addr_lines) >= 2:
+            pickup = pickup or addr_lines[0]
+            drop = drop or addr_lines[1]
 
     return pickup, drop
 

@@ -30,6 +30,7 @@ data/*.db-wal
 data/*.db-shm
 data/*.sqlite
 data/*.sqlite3
+data/users/
 claims/
 logs/
 *.log
