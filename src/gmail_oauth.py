@@ -11,7 +11,7 @@ import re
 import secrets
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlencode, urlparse
 
@@ -730,9 +730,11 @@ def fetch_gmail_oauth_pdfs(
 
     # Build Gmail query filter
     after_str = start_date.strftime("%Y/%m/%d")
-    # before is exclusive
-    before_str = (end_date + datetime.resolution).strftime("%Y/%m/%d")
-    query_parts = " OR ".join(f'"{k}"' for k in COMMUTE_KEYWORDS[:12])
+    # before is exclusive in Gmail search, so add 1 day to include end_date
+    before_str = (end_date + timedelta(days=1)).strftime("%Y/%m/%d")
+    broadband_keywords = ("jio", "jiofiber", "airtel", "act fibernet", "bsnl", "hathway", "broadband", "wifi")
+    all_keywords = tuple(dict.fromkeys(COMMUTE_KEYWORDS + broadband_keywords))
+    query_parts = " OR ".join(f'"{k}"' for k in all_keywords)
     gmail_query = f"after:{after_str} before:{before_str} filename:pdf ({query_parts})"
 
     logger.info("Searching Gmail with query: %s", gmail_query)
