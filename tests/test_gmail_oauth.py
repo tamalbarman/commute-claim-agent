@@ -140,6 +140,38 @@ class TestGmailOAuth(unittest.TestCase):
         finally:
             oauth.stop_local_oauth_listener()
 
+    def test_is_allowed_receipt_url(self):
+        self.assertTrue(oauth._is_allowed_receipt_url("https://riders.uber.com/trips/123/receipt"))
+        self.assertTrue(oauth._is_allowed_receipt_url("https://uber.com/invoice.pdf"))
+        self.assertFalse(oauth._is_allowed_receipt_url("http://riders.uber.com/receipt"))
+        self.assertFalse(oauth._is_allowed_receipt_url("https://127.0.0.1/receipt.pdf"))
+        self.assertFalse(oauth._is_allowed_receipt_url("https://localhost/receipt.pdf"))
+        self.assertFalse(oauth._is_allowed_receipt_url("https://evil-uber.com/receipt.pdf"))
+
+    def test_extract_email_bodies_and_links(self):
+        import base64
+
+        html_body = (
+            "<html><style>.x{color:red;}</style><body>"
+            "<p>Thanks for riding with Uber</p>"
+            "<p>Total ₹245.50</p>"
+            '<a href="https://riders.uber.com/trips/abc/receipt.pdf">Download PDF</a>'
+            '<a href="https://evil.example.com/phish.pdf">Bad Link</a>'
+            "</body></html>"
+        )
+        encoded_html = base64.urlsafe_b64encode(html_body.encode("utf-8")).decode("utf-8")
+        payload = {
+            "mimeType": "multipart/alternative",
+            "parts": [
+                {"mimeType": "text/html", "body": {"data": encoded_html}},
+            ],
+        }
+        text, links = oauth._extract_email_bodies_and_links(payload)
+        self.assertIn("Thanks for riding with Uber", text)
+        self.assertIn("Total ₹245.50", text)
+        self.assertNotIn("color:red", text)
+        self.assertEqual(links, ["https://riders.uber.com/trips/abc/receipt.pdf"])
+
 
 if __name__ == "__main__":
     unittest.main()

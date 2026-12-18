@@ -63,6 +63,9 @@ def read_pdf_text(pdf_path: Path | str) -> str:
     path = Path(pdf_path)
     if path.stat().st_size > MAX_PDF_BYTES:
         raise ValueError(f"{path.name} exceeds the 15 MB safety limit.")
+    if path.suffix.lower() == ".txt":
+        logger.info("Reading email receipt text from %s", path.name)
+        return path.read_text(encoding="utf-8", errors="ignore").strip()
     logger.info("Reading PDF pages from %s", path.name)
     reader = PdfReader(str(path))
     if len(reader.pages) > MAX_PDF_PAGES:

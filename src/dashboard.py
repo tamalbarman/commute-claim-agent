@@ -591,13 +591,20 @@ def extract_from_pdf_stream(
     filename: str,
     engine_mode: str = "rule",
 ) -> ClaimDocument:
-    """Extracts text and runs parsing on any PDF file or in-memory upload."""
-    if isinstance(stream, Path):
-        reader = PdfReader(str(stream))
+    """Extracts text and runs parsing on any PDF file, text receipt, or in-memory upload."""
+    if filename.lower().endswith(".txt"):
+        if isinstance(stream, Path):
+            doc_text = stream.read_text(encoding="utf-8", errors="ignore").strip()
+        else:
+            raw = stream.read()
+            doc_text = raw.decode("utf-8", errors="ignore").strip() if isinstance(raw, bytes) else str(raw).strip()
     else:
-        reader = PdfReader(stream)
-    pages = [(page.extract_text() or "").strip() for page in reader.pages]
-    doc_text = "\n\n".join(t for t in pages if t).strip()
+        if isinstance(stream, Path):
+            reader = PdfReader(str(stream))
+        else:
+            reader = PdfReader(stream)
+        pages = [(page.extract_text() or "").strip() for page in reader.pages]
+        doc_text = "\n\n".join(t for t in pages if t).strip()
     if not doc_text:
         return ClaimDocument(provider="Unknown", amount_inr=0.0)
 
@@ -639,9 +646,9 @@ def run_ingestion_pipeline(
             docs_to_parse: list[tuple[str, io.BytesIO | Path, str]] = []
 
             if fetch_fn is not None:
-                st.write("Connecting to Gmail API and downloading PDF receipts...")
+                st.write("Connecting to Gmail API and downloading PDF / email receipts...")
                 fetched_paths = fetch_fn()
-                st.write(f"Downloaded {len(fetched_paths)} PDF receipt(s). Starting extraction...")
+                st.write(f"Downloaded {len(fetched_paths)} receipt(s). Starting extraction...")
                 for p in fetched_paths:
                     docs_to_parse.append((p.name, p, file_sha256(p)))
             elif file_paths is not None:
@@ -1536,83 +1543,50 @@ with tab_reports:
         if not verified:
             st.warning("No valid claims found.")
         else:
-            out_folder = OUTPUT_DIR / f"claim_{date.today().isoformat()}"
-            csv_file, xlsx_file = write_claim_reports(verified, start_dt, end_dt, out_folder)
+            if "rep_selected_map" not in st.session_state:
+                st.session_state["rep_selected_map"] = {}
+            if "rep_editor_version" not in st.session_state:
+                st.session_state["rep_editor_version"] = 0
 
-            total_amt = sum((r["amount_decimal"] for r in verified), Decimal("0.00"))
-            commute_sub = sum((r["amount_decimal"] for r in verified if r["category"] == "commute"), Decimal("0.00"))
-            broadband_sub = sum((r["amount_decimal"] for r in verified if r["category"] == "broadband"), Decimal("0.00"))
-            gst_sub = sum(
-                (
-                    (r["cgst_decimal"] or Decimal("0.00"))
-                    + (r["sgst_decimal"] or Decimal("0.00"))
-                    + (r["igst_decimal"] or Decimal("0.00"))
+            # Build deterministic unique keys for each verified claim so selections
+            # survive filter changes and reruns cleanly.
+            seen_key_counts: dict[str, int] = {}
+            row_keys: list[str] = []
+            for r in verified:
+                base_key = "|".join(
+                    [
+                        str(r.get("source_file", "")),
+                        str(r.get("invoice_id", "")),
+                        str(r.get("date", "")),
+                        str(r.get("amount_decimal", "")),
+                    ]
                 )
-                for r in verified
-            )
-
-            # Summary metrics
-            m1, m2, m3, m4 = st.columns(4)
-            m1.metric("Total Claimable", f"₹{total_amt:,.2f}", f"{len(verified)} verified bills")
-            m2.metric("Commute Total", f"₹{commute_sub:,.2f}")
-            m3.metric("Broadband Total", f"₹{broadband_sub:,.2f}")
-            m4.metric("GST Eligible (ITC)", f"₹{gst_sub:,.2f}")
-
-            st.write("")
-            with xlsx_file.open("rb") as f:
-                xlsx_bytes = f.read()
-            with csv_file.open("rb") as f_csv:
-                csv_bytes = f_csv.read()
-
-            # Build folder-wise ZIP package (Excel + CSV + matching downloaded PDFs for the date range)
-            period_slug = f"{start_dt.isoformat()}_to_{end_dt.isoformat()}"
-            zip_buf = io.BytesIO()
-            included_pdfs = 0
-            with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                zf.writestr(f"Claim_{period_slug}/Reimbursement_Claim_{period_slug}.xlsx", xlsx_bytes)
-                zf.writestr(f"Claim_{period_slug}/Reimbursement_Claim_{period_slug}.csv", csv_bytes)
-                seen_pdf_names: set[str] = set()
-                for r in verified:
-                    src_name = Path(r.get("source_file", "")).name
-                    if not src_name or src_name in seen_pdf_names:
-                        continue
-                    candidate = next(OUTPUT_DIR.rglob(src_name), None)
-                    if candidate is None and (DATA_DIR / src_name).exists():
-                        candidate = DATA_DIR / src_name
-                    if candidate is not None and candidate.is_file():
-                        zf.write(candidate, arcname=f"Claim_{period_slug}/receipts/{src_name}")
-                        seen_pdf_names.add(src_name)
-                        included_pdfs += 1
-            zip_bytes = zip_buf.getvalue()
-
-            d1, d2, d3 = st.columns([2, 2, 2])
-            with d1:
-                st.download_button(
-                    label=f"Download Package (.zip · {included_pdfs} PDFs)",
-                    data=zip_bytes,
-                    file_name=f"Claim_{period_slug}.zip",
-                    mime="application/zip",
-                    type="primary",
-                )
-            with d2:
-                st.download_button(
-                    label="Download Excel Report (.xlsx)",
-                    data=xlsx_bytes,
-                    file_name=f"Reimbursement_Claim_{period_slug}.xlsx",
-                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                )
-            with d3:
-                st.download_button(
-                    label="Download Summary CSV (.csv)",
-                    data=csv_bytes,
-                    file_name=f"Reimbursement_Claim_{period_slug}.csv",
-                    mime="text/csv",
-                )
+                occ = seen_key_counts.get(base_key, 0)
+                seen_key_counts[base_key] = occ + 1
+                row_keys.append(f"{base_key}#{occ}")
 
             st.markdown("---")
-            st.markdown("##### Verified Claim Items")
+            st.markdown("##### Select Claims to Include")
+            st.caption("Choose which rides or broadband bills you want to include in your reimbursement report and ZIP package.")
+
+            b_sel_all, b_desel_all, _ = st.columns([1, 1, 4])
+            with b_sel_all:
+                if st.button("Select All", key="rep_select_all_btn", width="stretch"):
+                    for k in row_keys:
+                        st.session_state["rep_selected_map"][k] = True
+                    st.session_state["rep_editor_version"] += 1
+                    st.rerun()
+            with b_desel_all:
+                if st.button("Deselect All", key="rep_deselect_all_btn", width="stretch"):
+                    for k in row_keys:
+                        st.session_state["rep_selected_map"][k] = False
+                    st.session_state["rep_editor_version"] += 1
+                    st.rerun()
+
+            selected_map = st.session_state["rep_selected_map"]
             table_rows = [
                 {
+                    "Claim?": bool(selected_map.get(k, True)),
                     "Date": r["date"],
                     "Category": r["category"].title(),
                     "Provider": r["provider"],
@@ -1623,16 +1597,113 @@ with tab_reports:
                     "Amount (INR)": f"₹{r['amount_decimal']:.2f}",
                     "Source PDF": r["source_file"],
                 }
-                for r in verified
+                for k, r in zip(row_keys, verified)
             ]
-            st.dataframe(pd.DataFrame(table_rows), width="stretch", hide_index=True)
+            readonly_cols = [c for c in table_rows[0].keys() if c != "Claim?"]
+            edited_df = st.data_editor(
+                pd.DataFrame(table_rows),
+                width="stretch",
+                hide_index=True,
+                disabled=readonly_cols,
+                column_config={
+                    "Claim?": st.column_config.CheckboxColumn(
+                        "Claim?",
+                        help="Include this receipt in the reimbursement ZIP & reports",
+                        default=True,
+                    )
+                },
+                key=f"rep_items_editor_{st.session_state['rep_editor_version']}",
+            )
 
-            missing_gstin = [r for r in verified if r["gstin"] == "-"]
+            selection_flags = [bool(v) for v in edited_df["Claim?"].tolist()]
+            for k, flag in zip(row_keys, selection_flags):
+                selected_map[k] = flag
+
+            selected_claims = [r for r, flag in zip(verified, selection_flags) if flag]
+
+            missing_gstin = [r for r in selected_claims if r["gstin"] == "-"]
             if missing_gstin:
                 st.caption(
-                    f"Note: {len(missing_gstin)} passenger receipt(s) (e.g. Rapido auto/cab receipts) do not carry a GSTIN. "
+                    f"Note: {len(missing_gstin)} selected passenger receipt(s) (e.g. Rapido auto/cab receipts) do not carry a GSTIN. "
                     "These are official passenger travel vouchers compliant with standard reimbursement guidelines."
                 )
+
+            st.markdown("---")
+            if not selected_claims:
+                st.warning("No claims selected. Check at least one item above to generate your reimbursement package.")
+            else:
+                out_folder = OUTPUT_DIR / f"claim_{date.today().isoformat()}"
+                csv_file, xlsx_file = write_claim_reports(selected_claims, start_dt, end_dt, out_folder)
+
+                total_amt = sum((r["amount_decimal"] for r in selected_claims), Decimal("0.00"))
+                commute_sub = sum((r["amount_decimal"] for r in selected_claims if r["category"] == "commute"), Decimal("0.00"))
+                broadband_sub = sum((r["amount_decimal"] for r in selected_claims if r["category"] == "broadband"), Decimal("0.00"))
+                gst_sub = sum(
+                    (
+                        (r["cgst_decimal"] or Decimal("0.00"))
+                        + (r["sgst_decimal"] or Decimal("0.00"))
+                        + (r["igst_decimal"] or Decimal("0.00"))
+                    )
+                    for r in selected_claims
+                )
+
+                # Summary metrics
+                m1, m2, m3, m4 = st.columns(4)
+                m1.metric("Total Claimable", f"₹{total_amt:,.2f}", f"{len(selected_claims)} of {len(verified)} selected")
+                m2.metric("Commute Total", f"₹{commute_sub:,.2f}")
+                m3.metric("Broadband Total", f"₹{broadband_sub:,.2f}")
+                m4.metric("GST Eligible (ITC)", f"₹{gst_sub:,.2f}")
+
+                st.write("")
+                with xlsx_file.open("rb") as f:
+                    xlsx_bytes = f.read()
+                with csv_file.open("rb") as f_csv:
+                    csv_bytes = f_csv.read()
+
+                # Build folder-wise ZIP package (Excel + CSV + matching downloaded PDFs for selected claims)
+                period_slug = f"{start_dt.isoformat()}_to_{end_dt.isoformat()}"
+                zip_buf = io.BytesIO()
+                included_pdfs = 0
+                with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                    zf.writestr(f"Claim_{period_slug}/Reimbursement_Claim_{period_slug}.xlsx", xlsx_bytes)
+                    zf.writestr(f"Claim_{period_slug}/Reimbursement_Claim_{period_slug}.csv", csv_bytes)
+                    seen_pdf_names: set[str] = set()
+                    for r in selected_claims:
+                        src_name = Path(r.get("source_file", "")).name
+                        if not src_name or src_name in seen_pdf_names:
+                            continue
+                        candidate = next(OUTPUT_DIR.rglob(src_name), None)
+                        if candidate is None and (DATA_DIR / src_name).exists():
+                            candidate = DATA_DIR / src_name
+                        if candidate is not None and candidate.is_file():
+                            zf.write(candidate, arcname=f"Claim_{period_slug}/receipts/{src_name}")
+                            seen_pdf_names.add(src_name)
+                            included_pdfs += 1
+                zip_bytes = zip_buf.getvalue()
+
+                d1, d2, d3 = st.columns([2, 2, 2])
+                with d1:
+                    st.download_button(
+                        label=f"Download Package (.zip · {included_pdfs} PDFs)",
+                        data=zip_bytes,
+                        file_name=f"Claim_{period_slug}.zip",
+                        mime="application/zip",
+                        type="primary",
+                    )
+                with d2:
+                    st.download_button(
+                        label="Download Excel Report (.xlsx)",
+                        data=xlsx_bytes,
+                        file_name=f"Reimbursement_Claim_{period_slug}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    )
+                with d3:
+                    st.download_button(
+                        label="Download Summary CSV (.csv)",
+                        data=csv_bytes,
+                        file_name=f"Reimbursement_Claim_{period_slug}.csv",
+                        mime="text/csv",
+                    )
 
 # ----------------------------------------------------
 # TAB 4: Audit Logs (local mode only)

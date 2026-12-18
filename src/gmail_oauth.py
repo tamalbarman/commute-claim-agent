@@ -35,6 +35,124 @@ GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me"
 READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly openid email profile"
 MAX_PDF_BYTES = 15 * 1024 * 1024
 
+_ALLOWED_RECEIPT_DOMAINS = (
+    "uber.com",
+    "ubereats.com",
+    "olacabs.com",
+    "rapido.bike",
+    "yatrisathi.in",
+    "indrive.com",
+    "snapecabs.com",
+    "jio.com",
+    "airtel.in",
+    "actcorp.in",
+    "bsnl.in",
+    "hathway.com",
+)
+_RECEIPT_URL_HINT_RE = re.compile(r"(pdf|receipt|invoice|trip|download|bill|statement)", re.IGNORECASE)
+_HREF_RE = re.compile(r'href=["\'](https://[^"\'\s<>]+)["\']', re.IGNORECASE)
+_PLAIN_URL_RE = re.compile(r'https://[^\s<>"\']+', re.IGNORECASE)
+_SCRIPT_STYLE_RE = re.compile(r"<(script|style)[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL)
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _is_allowed_receipt_url(url: str) -> bool:
+    """Validates that a receipt URL is HTTPS on an allowlisted provider domain (SSRF guard)."""
+    try:
+        parsed = urlparse(url.strip())
+    except Exception:
+        return False
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        return False
+    host = parsed.hostname.lower().rstrip(".")
+    if host == "localhost" or re.fullmatch(r"[\d.]+", host) or ":" in host:
+        return False
+    return any(host == d or host.endswith(f".{d}") for d in _ALLOWED_RECEIPT_DOMAINS)
+
+
+def _html_to_clean_text(raw_html: str) -> str:
+    """Strips scripts/styles/tags from HTML email bodies and normalizes whitespace."""
+    cleaned = _SCRIPT_STYLE_RE.sub(" ", raw_html)
+    cleaned = re.sub(r"<(br|p|div|tr|li|h[1-6])\b[^>]*>", "\n", cleaned, flags=re.IGNORECASE)
+    cleaned = _TAG_RE.sub(" ", cleaned)
+    cleaned = html_lib.unescape(cleaned)
+    lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in cleaned.splitlines()]
+    return "\n".join(ln for ln in lines if ln)
+
+
+def _extract_email_bodies_and_links(payload: dict) -> tuple[str, list[str]]:
+    """Extracts readable receipt text and candidate HTTPS receipt links from a Gmail message payload."""
+    plain_parts: list[str] = []
+    html_parts: list[str] = []
+
+    def _walk(part: dict) -> None:
+        if part.get("parts"):
+            for sub in part["parts"]:
+                _walk(sub)
+        mime = part.get("mimeType", "").lower()
+        data = part.get("body", {}).get("data")
+        if not data or part.get("body", {}).get("attachmentId"):
+            return
+        try:
+            decoded = base64.urlsafe_b64decode(data.encode("utf-8")).decode("utf-8", errors="ignore")
+        except Exception:
+            return
+        if mime == "text/plain":
+            plain_parts.append(decoded)
+        elif mime == "text/html":
+            html_parts.append(decoded)
+
+    _walk(payload)
+
+    raw_html = "\n".join(html_parts)
+    raw_plain = "\n".join(plain_parts)
+
+    candidate_urls: list[str] = []
+    seen_urls: set[str] = set()
+    for url in _HREF_RE.findall(raw_html) + _PLAIN_URL_RE.findall(raw_plain):
+        clean_url = html_lib.unescape(url).rstrip(".,;)")
+        if clean_url in seen_urls:
+            continue
+        if _is_allowed_receipt_url(clean_url) and _RECEIPT_URL_HINT_RE.search(clean_url):
+            seen_urls.add(clean_url)
+            candidate_urls.append(clean_url)
+
+    html_text = _html_to_clean_text(raw_html) if raw_html else ""
+    plain_text = raw_plain.strip()
+    body_text = html_text if len(html_text) > len(plain_text) else plain_text
+    return body_text, candidate_urls
+
+
+def _try_download_linked_pdf(url: str) -> bytes | None:
+    """Attempts to download a direct/signed PDF receipt from an allowlisted HTTPS URL."""
+    if not _is_allowed_receipt_url(url):
+        return None
+    try:
+        resp = requests.get(
+            url,
+            timeout=12,
+            allow_redirects=True,
+            stream=True,
+            headers={"User-Agent": "CommuteClaimAgent/1.0"},
+        )
+        if resp.status_code != 200 or not _is_allowed_receipt_url(resp.url):
+            return None
+        chunks: list[bytes] = []
+        total = 0
+        for chunk in resp.iter_content(chunk_size=65536):
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > MAX_PDF_BYTES:
+                return None
+            chunks.append(chunk)
+        pdf_bytes = b"".join(chunks)
+        if pdf_bytes.startswith(b"%PDF-"):
+            return pdf_bytes
+    except Exception as exc:
+        logger.debug("Linked PDF fetch skipped for %s: %s", url, exc)
+    return None
+
 
 def get_oauth_client_config() -> dict | None:
     """Loads Google OAuth Client ID and Secret from env/secrets or credentials.json."""
@@ -856,6 +974,27 @@ def fetch_gmail_oauth_pdfs(
 
         resp.raise_for_status()
         messages = resp.json().get("messages", [])
+        seen_msg_ids = {m["id"] for m in messages if "id" in m}
+
+        if category_filter in ("all", "commute"):
+            ride_query = (
+                f'after:{after_str} before:{before_str} -filename:pdf '
+                '("uber" OR "ola" OR "rapido" OR "yatri sathi" OR "indrive" OR "snap-e") '
+                '("receipt" OR "trip" OR "invoice" OR "fare" OR "ride")'
+            )
+            logger.info("Searching Gmail for link/body ride receipts: %s", ride_query)
+            ride_resp = requests.get(
+                search_url,
+                headers=headers,
+                params={"q": ride_query, "maxResults": 50},
+                timeout=20,
+            )
+            if ride_resp.status_code == 200:
+                for m in ride_resp.json().get("messages", []):
+                    if m.get("id") and m["id"] not in seen_msg_ids:
+                        seen_msg_ids.add(m["id"])
+                        messages.append(m)
+
         logger.info("Found %d matching messages via Gmail API.", len(messages))
 
         def extract_pdf_parts(part_list: list) -> list:
@@ -901,6 +1040,30 @@ def fetch_gmail_oauth_pdfs(
                     logger.warning("Skipping attachment %s: invalid PDF header.", filename)
                     continue
                 results.append((msg_id, filename, pdf_bytes))
+
+            if not results:
+                body_text, candidate_urls = _extract_email_bodies_and_links(payload)
+                for url in candidate_urls[:3]:
+                    linked_pdf = _try_download_linked_pdf(url)
+                    if linked_pdf is not None:
+                        results.append((msg_id, f"linked_receipt_{msg_id}.pdf", linked_pdf))
+                        break
+                if not results and len(body_text) >= 60:
+                    if re.search(r"(?:₹|INR|Rs\.?|Total|Fare|Trip|Receipt|Invoice)", body_text, re.IGNORECASE):
+                        hdrs = {
+                            h.get("name", "").lower(): h.get("value", "")
+                            for h in payload.get("headers", [])
+                        }
+                        meta_lines = []
+                        if hdrs.get("subject"):
+                            meta_lines.append(f"Subject: {hdrs['subject']}")
+                        if hdrs.get("date"):
+                            meta_lines.append(f"Email-Date: {hdrs['date']}")
+                        if candidate_urls:
+                            meta_lines.append(f"Receipt-Link: {candidate_urls[0]}")
+                        prefix = ("\n".join(meta_lines) + "\n\n") if meta_lines else ""
+                        results.append((msg_id, f"email_receipt_{msg_id}.txt", (prefix + body_text).encode("utf-8")))
+
             return results
 
         with ThreadPoolExecutor(max_workers=4) as pool:
