@@ -7,13 +7,13 @@ import re
 import smtplib
 import ssl
 import zipfile
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from pathlib import Path
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from src.logger import get_module_logger
 from src.reporter import write_claim_reports
@@ -22,7 +22,10 @@ logger = get_module_logger("emailer")
 
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 MAX_EMAIL_ZIP_BYTES = 20 * 1024 * 1024
-IST_TZ = ZoneInfo("Asia/Kolkata")
+try:
+    IST_TZ = ZoneInfo("Asia/Kolkata")
+except (ZoneInfoNotFoundError, Exception):
+    IST_TZ = timezone(timedelta(hours=5, minutes=30), name="IST")
 
 
 def get_smtp_config() -> dict[str, str | int]:

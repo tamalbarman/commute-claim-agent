@@ -24,13 +24,16 @@ _LOCK = threading.Lock()
 _RUN_STORAGE = threading.local()
 
 
-def get_log_timezone() -> ZoneInfo:
+def get_log_timezone() -> datetime.tzinfo:
     """Returns the configured timezone for logs. Defaults to Asia/Kolkata."""
     tz_name = os.environ.get("LOG_TIMEZONE") or os.environ.get("APP_TIMEZONE") or "Asia/Kolkata"
     try:
         return ZoneInfo(tz_name)
     except Exception:
-        return ZoneInfo("UTC")
+        try:
+            return ZoneInfo("UTC")
+        except Exception:
+            return datetime.timezone.utc
 
 
 def current_local_datetime() -> datetime.datetime:
