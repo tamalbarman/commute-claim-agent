@@ -43,6 +43,10 @@ _ALLOWED_RECEIPT_DOMAINS = (
     "yatrisathi.in",
     "indrive.com",
     "snapecabs.com",
+    "blusmart.in",
+    "meru.in",
+    "savaari.com",
+    "quickride.in",
     "jio.com",
     "airtel.in",
     "actcorp.in",
@@ -979,8 +983,10 @@ def fetch_gmail_oauth_pdfs(
         if category_filter in ("all", "commute"):
             ride_query = (
                 f'after:{after_str} before:{before_str} -filename:pdf '
-                '("uber" OR "ola" OR "rapido" OR "yatri sathi" OR "indrive" OR "snap-e") '
-                '("receipt" OR "trip" OR "invoice" OR "fare" OR "ride")'
+                '("uber" OR "ola" OR "rapido" OR "yatri sathi" OR "yatrisathi" OR "wbtidcl" '
+                'OR "indrive" OR "indriver" OR "snap-e" OR "snape" OR "infu" OR "blusmart" '
+                'OR "meru" OR "mega cabs" OR "quick ride" OR "savaari") '
+                '("receipt" OR "trip" OR "invoice" OR "fare" OR "ride" OR "booking" OR "payment" OR "ticket" OR "bill" OR "summary")'
             )
             logger.info("Searching Gmail for link/body ride receipts: %s", ride_query)
             ride_resp = requests.get(
@@ -1049,7 +1055,7 @@ def fetch_gmail_oauth_pdfs(
                         results.append((msg_id, f"linked_receipt_{msg_id}.pdf", linked_pdf))
                         break
                 if not results and len(body_text) >= 60:
-                    if re.search(r"(?:₹|INR|Rs\.?|Total|Fare|Trip|Receipt|Invoice)", body_text, re.IGNORECASE):
+                    if re.search(r"(?:₹|INR|Rs\.?|Total|Fare|Trip|Receipt|Invoice|Amount|Paid|Booking)", body_text, re.IGNORECASE):
                         hdrs = {
                             h.get("name", "").lower(): h.get("value", "")
                             for h in payload.get("headers", [])

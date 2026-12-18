@@ -45,10 +45,29 @@ class ClaimLedger:
             """
         )
         existing_cols = {row[1] for row in self.conn.execute("PRAGMA table_info(claims)").fetchall()}
-        for col_name in ("taxable_amount_inr", "cgst_inr", "sgst_inr", "igst_inr"):
+        for col_name in ("taxable_amount_inr", "cgst_inr", "sgst_inr", "igst_inr", "pickup", "drop_loc", "ride_time"):
             if col_name not in existing_cols:
                 self.conn.execute(f"ALTER TABLE claims ADD COLUMN {col_name} TEXT")
                 logger.info("Migrated claims table: added column %s", col_name)
+        self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS scheduled_reports (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                recipient_email TEXT NOT NULL,
+                from_filter TEXT NOT NULL DEFAULT '',
+                to_filter TEXT NOT NULL DEFAULT '',
+                include_round_trip INTEGER NOT NULL DEFAULT 0,
+                category TEXT NOT NULL DEFAULT 'All (Rides & Wi-Fi)',
+                period TEXT NOT NULL DEFAULT 'Current Month',
+                frequency TEXT NOT NULL DEFAULT 'Monthly',
+                send_time_ist TEXT NOT NULL DEFAULT '09:00',
+                mask_account INTEGER NOT NULL DEFAULT 0,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                last_sent_date TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            )
+            """
+        )
         self.conn.commit()
         logger.info("Ledger ready at %s", self.db_path)
 
@@ -66,6 +85,38 @@ class ClaimLedger:
                 return True
         return False
 
+    def update_route_and_time(
+        self,
+        file_hash: str,
+        invoice_id: str | None,
+        pickup: str | None = None,
+        drop_loc: str | None = None,
+        ride_time: str | None = None,
+    ) -> None:
+        """Backfills pickup, drop_loc, and ride_time on an already-recorded claim if missing."""
+        if not any([pickup, drop_loc, ride_time]):
+            return
+        self.conn.execute(
+            """
+            UPDATE claims
+            SET pickup = COALESCE(NULLIF(pickup, ''), ?),
+                drop_loc = COALESCE(NULLIF(drop_loc, ''), ?),
+                ride_time = COALESCE(NULLIF(ride_time, ''), ?)
+            WHERE file_hash = ?
+               OR (LOWER(COALESCE(invoice_id, '')) = ? AND ? != '' AND ? != '-')
+            """,
+            (
+                pickup or None,
+                drop_loc or None,
+                ride_time or None,
+                file_hash,
+                (invoice_id or "").strip().lower(),
+                (invoice_id or "").strip().lower(),
+                (invoice_id or "").strip().lower(),
+            ),
+        )
+        self.conn.commit()
+
     def record_claim(
         self,
         file_hash: str,
@@ -81,6 +132,9 @@ class ClaimLedger:
         igst_inr: Decimal | None = None,
         claim_batch: str = "",
         source_file: str = "",
+        pickup: str | None = None,
+        drop_loc: str | None = None,
+        ride_time: str | None = None,
     ) -> None:
         fmt = lambda val: f"{val:.2f}" if val is not None else None
         self.conn.execute(
@@ -88,8 +142,8 @@ class ClaimLedger:
             INSERT INTO claims (
                 file_hash, invoice_id, category, provider, claim_date,
                 amount_inr, gstin, taxable_amount_inr, cgst_inr, sgst_inr, igst_inr,
-                claim_batch, source_file, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                claim_batch, source_file, created_at, pickup, drop_loc, ride_time
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 file_hash,
@@ -106,6 +160,9 @@ class ClaimLedger:
                 claim_batch,
                 source_file,
                 datetime.now().isoformat(timespec="seconds"),
+                pickup,
+                drop_loc,
+                ride_time,
             ),
         )
         self.conn.commit()
@@ -135,7 +192,7 @@ def load_historical_claims_from_db(db_path: Path | None = None) -> list[dict]:
             """
             SELECT claim_date as date, category, provider, invoice_id,
                    amount_inr, gstin, taxable_amount_inr, cgst_inr, sgst_inr, igst_inr,
-                   source_file, file_hash
+                   source_file, file_hash, pickup, drop_loc, ride_time
             FROM claims
             ORDER BY claim_date DESC
             """
@@ -162,6 +219,9 @@ def load_historical_claims_from_db(db_path: Path | None = None) -> list[dict]:
                     "igst_decimal": Decimal(str(r["igst_inr"] or 0.0)),
                     "source_file": r["source_file"] or "recorded_db",
                     "file_hash": r["file_hash"] or "",
+                    "pickup": r["pickup"] or "",
+                    "drop": r["drop_loc"] or "",
+                    "ride_time": r["ride_time"] or "",
                 }
             )
         conn.close()
@@ -197,9 +257,108 @@ def save_items_to_ledger(items: list[dict], batch_name: str, db_path: Path | Non
                     igst_inr=Decimal(str(item.get("igst_inr") or 0.0)),
                     claim_batch=batch_name,
                     source_file=item.get("source_file", "receipt.pdf"),
+                    pickup=item.get("pickup"),
+                    drop_loc=item.get("drop"),
+                    ride_time=item.get("ride_time"),
                 )
                 saved_count += 1
+            else:
+                ledger.update_route_and_time(
+                    file_hash=f_hash,
+                    invoice_id=inv,
+                    pickup=item.get("pickup"),
+                    drop_loc=item.get("drop"),
+                    ride_time=item.get("ride_time"),
+                )
     finally:
         ledger.close()
     return saved_count
+
+
+def save_scheduled_report(
+    recipient_email: str,
+    from_filter: str = "",
+    to_filter: str = "",
+    include_round_trip: bool = False,
+    category: str = "All (Rides & Wi-Fi)",
+    period: str = "Current Month",
+    frequency: str = "Monthly",
+    send_time_ist: str = "09:00",
+    mask_account: bool = False,
+    db_path: Path | None = None,
+) -> int:
+    """Persists a scheduled route-filtered email report configuration in SQLite."""
+    target_db = db_path or (PROJECT_ROOT / "data" / "claims.db")
+    ledger = ClaimLedger(target_db)
+    try:
+        cur = ledger.conn.execute(
+            """
+            INSERT INTO scheduled_reports (
+                recipient_email, from_filter, to_filter, include_round_trip,
+                category, period, frequency, send_time_ist, mask_account,
+                enabled, last_sent_date, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, '', ?)
+            """,
+            (
+                recipient_email.strip(),
+                from_filter.strip(),
+                to_filter.strip(),
+                1 if include_round_trip else 0,
+                category,
+                period,
+                frequency,
+                send_time_ist.strip() or "09:00",
+                1 if mask_account else 0,
+                datetime.now().isoformat(timespec="seconds"),
+            ),
+        )
+        ledger.conn.commit()
+        return int(cur.lastrowid)
+    finally:
+        ledger.close()
+
+
+def list_scheduled_reports(db_path: Path | None = None) -> list[dict]:
+    """Returns all saved scheduled email report configurations."""
+    target_db = db_path or (PROJECT_ROOT / "data" / "claims.db")
+    if not target_db.exists():
+        return []
+    ledger = ClaimLedger(target_db)
+    try:
+        ledger.conn.row_factory = sqlite3.Row
+        rows = ledger.conn.execute(
+            "SELECT * FROM scheduled_reports ORDER BY id DESC"
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        ledger.close()
+
+
+def delete_scheduled_report(schedule_id: int, db_path: Path | None = None) -> None:
+    """Deletes a scheduled email report by ID."""
+    target_db = db_path or (PROJECT_ROOT / "data" / "claims.db")
+    if not target_db.exists():
+        return
+    ledger = ClaimLedger(target_db)
+    try:
+        ledger.conn.execute("DELETE FROM scheduled_reports WHERE id = ?", (schedule_id,))
+        ledger.conn.commit()
+    finally:
+        ledger.close()
+
+
+def mark_schedule_sent(schedule_id: int, sent_date_iso: str, db_path: Path | None = None) -> None:
+    """Records the last date a scheduled email report was sent."""
+    target_db = db_path or (PROJECT_ROOT / "data" / "claims.db")
+    if not target_db.exists():
+        return
+    ledger = ClaimLedger(target_db)
+    try:
+        ledger.conn.execute(
+            "UPDATE scheduled_reports SET last_sent_date = ? WHERE id = ?",
+            (sent_date_iso, schedule_id),
+        )
+        ledger.conn.commit()
+    finally:
+        ledger.close()
 

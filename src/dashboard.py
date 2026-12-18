@@ -21,6 +21,7 @@ import pandas as pd
 from pypdf import PdfReader
 import streamlit as st
 
+from src.emailer import build_claim_zip_bytes
 from src.extractor import (
     ClaimDocument,
     apply_guardrails,
@@ -56,7 +57,13 @@ from src.logger import (
     read_module_log,
     start_lifecycle_run,
 )
-from src.reporter import filter_and_dedupe_claims, write_claim_reports
+from src.reporter import (
+    assign_trip_directions,
+    filter_and_dedupe_claims,
+    filter_claims_by_route,
+    filter_claims_by_schedule_type,
+    write_claim_reports,
+)
 
 def _load_env_file() -> None:
     env_file = PROJECT_ROOT / ".env"
@@ -426,13 +433,56 @@ st.markdown(
         margin-top: 12px;
     }
     .provider-pill {
-        font-size: 11.5px;
-        font-weight: 500;
-        padding: 3px 10px;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        font-weight: 600;
+        padding: 5px 11px 5px 6px;
         border-radius: 9999px;
-        background: rgba(99, 102, 241, 0.12);
-        border: 1px solid rgba(99, 102, 241, 0.25);
+        background: var(--secondary-background-color, rgba(99, 102, 241, 0.10));
+        border: 1px solid rgba(99, 102, 241, 0.28);
         color: var(--text-color, inherit);
+        transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+        animation: subtlePop 0.35s ease backwards;
+    }
+    .provider-pill:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 4px 12px rgba(59, 130, 246, 0.16);
+        border-color: rgba(59, 130, 246, 0.55);
+    }
+    .provider-icon {
+        width: 20px;
+        height: 20px;
+        border-radius: 50%;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 10px;
+        font-weight: 800;
+        color: #ffffff;
+        flex-shrink: 0;
+    }
+    @keyframes workingShimmer {
+        0% { background-position: 200% 0; }
+        100% { background-position: -200% 0; }
+    }
+    .working-bar {
+        height: 4px;
+        width: 100%;
+        border-radius: 9999px;
+        margin: 14px 0 6px 0;
+        background: linear-gradient(90deg, rgba(59,130,246,0.18) 0%, #3b82f6 35%, #6366f1 50%, #3b82f6 65%, rgba(59,130,246,0.18) 100%);
+        background-size: 200% 100%;
+        animation: workingShimmer 2.4s linear infinite;
+    }
+    .upcoming-card {
+        background: var(--secondary-background-color, rgba(128, 128, 128, 0.04));
+        border: 1px dashed rgba(99, 102, 241, 0.32);
+        border-radius: 12px;
+        padding: 14px 16px;
+        margin-top: 14px;
+        font-size: 13px;
     }
     .step-grid {
         display: grid;
@@ -498,23 +548,60 @@ st.markdown(
     }
     @media (max-width: 768px) {
         [data-testid="stMainBlockContainer"] {
-            padding: 1rem 0.75rem 2rem 0.75rem !important;
+            padding: 0.75rem 0.65rem 2rem 0.65rem !important;
+        }
+        h1 {
+            font-size: clamp(1.4rem, 5vw, 1.9rem) !important;
+            line-height: 1.2 !important;
         }
         [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
             flex: 1 1 100% !important;
             width: 100% !important;
         }
-        .metric-card {
-            padding: 14px 16px;
+        .hero-card {
+            padding: 16px 14px !important;
+            border-radius: 12px !important;
         }
-        .metric-val {
-            font-size: 22px;
+        .step-grid {
+            grid-template-columns: 1fr !important;
+            gap: 8px !important;
+        }
+        .pill-row {
+            gap: 5px !important;
+        }
+        .provider-pill {
+            font-size: 11px !important;
+            padding: 4px 9px 4px 5px !important;
+        }
+        .metric-card,
+        [data-testid="stMetric"] {
+            padding: 10px 12px !important;
+        }
+        .metric-val,
+        [data-testid="stMetricValue"] {
+            font-size: 20px !important;
+        }
+        input, select, textarea, [data-baseweb="select"] {
+            font-size: 16px !important;
         }
         .stButton > button,
         .stDownloadButton > button,
         a[data-testid="stLinkButton"] {
             width: 100% !important;
-            min-height: 44px;
+            min-height: 44px !important;
+        }
+        [data-testid="stDataFrame"],
+        [data-testid="stDataEditor"] {
+            -webkit-overflow-scrolling: touch !important;
+        }
+    }
+    @media (max-width: 480px) {
+        [data-testid="stMainBlockContainer"] {
+            padding: 0.6rem 0.5rem 1.75rem 0.5rem !important;
+        }
+        .stTabs [data-baseweb="tab"] {
+            font-size: 12px !important;
+            padding: 7px 10px !important;
         }
     }
     </style>
@@ -674,8 +761,8 @@ def run_ingestion_pipeline(
                 for idx, (fname, stream_or_path, digest) in enumerate(docs_to_parse, start=1):
                     if digest in cached_by_hash:
                         cached = dict(cached_by_hash[digest])
-                        # Re-extract commute receipts if route locations weren't captured previously
-                        if not (cached.get("category") == "commute" and not cached.get("pickup")):
+                        # Re-extract commute receipts if route locations or ride timing weren't captured previously
+                        if not (cached.get("category") == "commute" and (not cached.get("pickup") or not cached.get("ride_time"))):
                             cache_hits += 1
                             progress_bar.progress(
                                 idx / total_docs,
@@ -832,11 +919,8 @@ if PUBLIC_MODE and not IS_AUTHENTICATED:
         unsafe_allow_html=True,
     )
 
-    _, col_center, _ = st.columns([1, 2.4, 1])
+    _, col_center, _ = st.columns([1, 2.8, 1])
     with col_center:
-        st.title("Reimbursement Claim Assistant")
-        st.caption("Automated Gmail receipt sync, spending analytics, and 15-day HR claim packages.")
-
         if "_oauth_flash" in st.session_state:
             _f_ok, _f_msg = st.session_state.pop("_oauth_flash")
             if _f_ok:
@@ -846,25 +930,86 @@ if PUBLIC_MODE and not IS_AUTHENTICATED:
 
         st.markdown(
             """
+            <div style="text-align:center; margin-bottom: 4px;">
+                <span class="status-badge online">
+                    <span class="status-dot online"></span>100% Free · Read-Only Gmail · India &amp; Global Ready
+                </span>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        st.title("Reimbursement Claim Assistant")
+        st.caption("Turn Uber, Ola, Rapido, Yatri Sathi & Wi-Fi receipts into audit-ready .zip claim packages in seconds.")
+        st.markdown(
+            """
             <div class="hero-card">
-                <div class="subdued-box-title" style="font-size: 17px; margin-bottom: 10px;">
-                    Sign in to Your Claim Workspace
+                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 14px;">
+                    <div class="step-card" style="margin:0;">
+                        <strong>Auto-Discover Receipts</strong><br>
+                        <span style="opacity:0.8; font-size:12.5px;">Syncs Gmail PDF attachments &amp; link-based ride receipts automatically.</span>
+                    </div>
+                    <div class="step-card" style="margin:0;">
+                        <strong>Route, Time &amp; Up/Down</strong><br>
+                        <span style="opacity:0.8; font-size:12.5px;">Filter by <em>From / To</em>, <em>Up / Down</em> trips, Mon–Fri Office Days, or Late-Night (&ge; 8 PM).</span>
+                    </div>
+                    <div class="step-card" style="margin:0;">
+                        <strong>India &amp; Global Tax Ready</strong><br>
+                        <span style="opacity:0.8; font-size:12.5px;">Extracts GSTIN, CGST/SGST/IGST splits &amp; supports FY (Apr–Mar) cycles.</span>
+                    </div>
+                    <div class="step-card" style="margin:0;">
+                        <strong>Selective .zip Export</strong><br>
+                        <span style="opacity:0.8; font-size:12.5px;">Pick exact rides &amp; download organized PDFs + styled Excel &amp; CSV reports.</span>
+                    </div>
                 </div>
-                <div class="subdued-box-desc" style="font-size: 14px; opacity: 0.88;">
-                    • <strong>Auto-Discover Receipts:</strong> Searches Gmail for ride &amp; broadband PDFs automatically.<br>
-                    • <strong>Smart Calculations:</strong> Extracts amounts, GST splits, and start-to-end ride routes.<br>
-                    • <strong>15-Day .zip Packages:</strong> Downloads organized PDFs + Excel &amp; CSV reports in one click.<br>
-                    • <strong>Resume Anytime:</strong> Your synced history stays isolated to your Google account.
+                <div style="font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.65; margin-top: 6px;">
+                    Supported Commute &amp; Broadband Providers
                 </div>
                 <div class="pill-row">
-                    <span class="provider-pill">Uber</span>
-                    <span class="provider-pill">Ola</span>
-                    <span class="provider-pill">Rapido</span>
-                    <span class="provider-pill">Yatri Sathi</span>
-                    <span class="provider-pill">inDrive</span>
-                    <span class="provider-pill">Snap-E</span>
-                    <span class="provider-pill">JioFiber</span>
-                    <span class="provider-pill">Airtel</span>
+                    <span class="provider-pill">
+                        <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#09091A"/><path d="M7 7v6a5 5 0 0 0 10 0V7h-2.6v6a2.4 2.4 0 0 1-4.8 0V7H7z" fill="#FFFFFF"/></svg>
+                        Uber
+                    </span>
+                    <span class="provider-pill">
+                        <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#111827"/><circle cx="12" cy="12" r="6.5" fill="none" stroke="#A3E635" stroke-width="3"/><circle cx="12" cy="12" r="2.2" fill="#FFFFFF"/></svg>
+                        Ola
+                    </span>
+                    <span class="provider-pill">
+                        <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#FACC15"/><path d="M6 14.5a6 6 0 0 1 12 0H6z" fill="#111827"/><path d="M12 8.5l4 3.5h-4V8.5z" fill="#FEF08A"/><rect x="8" y="15.5" width="8" height="2" rx="1" fill="#111827"/></svg>
+                        Rapido
+                    </span>
+                    <span class="provider-pill">
+                        <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#1D4ED8"/><path d="M5.5 13.5l2-4.5h9l2 4.5v4h-2v-1.5h-9v1.5h-2v-4z" fill="#FACC15"/><circle cx="8" cy="14" r="1.1" fill="#1E293B"/><circle cx="16" cy="14" r="1.1" fill="#1E293B"/></svg>
+                        Yatri Sathi
+                    </span>
+                    <span class="provider-pill">
+                        <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#16A34A"/><path d="M12 5.5a4.5 4.5 0 0 0-4.5 4.5c0 3.3 4.5 8.5 4.5 8.5s4.5-5.2 4.5-8.5A4.5 4.5 0 0 0 12 5.5zm0 6.2a1.7 1.7 0 1 1 0-3.4 1.7 1.7 0 0 1 0 3.4z" fill="#FFFFFF"/></svg>
+                        inDrive
+                    </span>
+                    <span class="provider-pill">
+                        <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#059669"/><path d="M13.2 4.5L7.5 13h4.2l-1 6.5 5.8-8.5h-4.2l.9-6.5z" fill="#ECFDF5"/></svg>
+                        Snap-E
+                    </span>
+                    <span class="provider-pill">
+                        <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#0F3CC9"/><path d="M8.5 15.5c2-2 5-2 7 0M6.5 12.5c3.2-3.2 7.8-3.2 11 0M11 17.5a1 1 0 1 0 2 0 1 1 0 0 0-2 0z" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round"/></svg>
+                        JioFiber
+                    </span>
+                    <span class="provider-pill">
+                        <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#DC2626"/><path d="M16.5 14.5c0 2.5-2.2 4-4.8 4-2.5 0-4.2-1.4-4.2-3.6 0-3.4 4-6.4 6.5-8.9 1.5 1.8 2.5 5.2 2.5 8.5z" fill="#FFFFFF"/><circle cx="12" cy="14.5" r="1.6" fill="#DC2626"/></svg>
+                        Airtel
+                    </span>
+                    <span class="provider-pill">
+                        <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#EA580C"/><path d="M12 5.5l5.5 12h-2.6l-1.1-2.6H10.2L9.1 17.5H6.5L12 5.5zm0 4.2l-1.1 2.8h2.2L12 9.7z" fill="#FFFFFF"/></svg>
+                        ACT
+                    </span>
+                    <span class="provider-pill">
+                        <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#0284C7"/><circle cx="12" cy="12" r="6" fill="none" stroke="#FFFFFF" stroke-width="1.6"/><ellipse cx="12" cy="12" rx="2.8" ry="6" fill="none" stroke="#FFFFFF" stroke-width="1.4"/><line x1="6" y1="12" x2="18" y2="12" stroke="#FFFFFF" stroke-width="1.4"/></svg>
+                        BSNL
+                    </span>
+                </div>
+                <div class="working-bar" title="Automated sync, extraction, and export pipeline"></div>
+                <div style="font-size: 11.5px; opacity: 0.72; text-align: center;">
+                    <span class="status-dot online" style="margin-right: 5px;"></span>
+                    Live Pipeline: Gmail Sync &rarr; Route, Time &amp; GST Extraction &rarr; Selective .zip Export
                 </div>
             </div>
             """,
@@ -881,6 +1026,31 @@ if PUBLIC_MODE and not IS_AUTHENTICATED:
 
         st.markdown(
             """
+            <div class="step-grid" style="margin-top: 14px;">
+                <div class="step-card">
+                    <span class="step-num">CORPORATE HR</span><br>
+                    <strong>Office &amp; Late-Night Claims</strong><br>
+                    <span style="opacity:0.78;">Filter Mon–Fri office commutes, late-night cabs (&ge; 8 PM), and Up/Down trips.</span>
+                </div>
+                <div class="step-card">
+                    <span class="step-num">FREELANCERS &amp; CA</span><br>
+                    <strong>FY (Apr–Mar) &amp; GST Packs</strong><br>
+                    <span style="opacity:0.78;">Export annual or monthly travel &amp; Wi-Fi summaries with GSTIN splits.</span>
+                </div>
+                <div class="step-card">
+                    <span class="step-num">PERSONAL</span><br>
+                    <strong>Monthly Spend Insights</strong><br>
+                    <span style="opacity:0.78;">Track Uber, Ola, Rapido, Yatri Sathi &amp; broadband costs in one place.</span>
+                </div>
+            </div>
+            <div class="upcoming-card">
+                <div style="font-weight: 600; margin-bottom: 6px;">Upcoming Features</div>
+                <div style="opacity: 0.85; line-height: 1.5;">
+                    • <strong>Scheduled Route Email Summaries:</strong> Automated Daily/Weekly/Monthly route summaries with <code>.zip</code> attachments.<br>
+                    • <strong>Metro, Rail, Fuel &amp; FASTag:</strong> Parsers for Kolkata Metro, DMRC, IRCTC/UTS, FASTag, and fuel bills.<br>
+                    • <strong>Photo Receipt OCR &amp; HRMS Presets:</strong> Camera receipt scanning and Zoho Expense / Keka / Darwinbox templates.
+                </div>
+            </div>
             <div style="text-align: center; opacity: 0.65; font-size: 12px; margin-top: 12px;">
                 Read-only Gmail access (<code>gmail.readonly</code>) · Zero passwords · Log out anytime
             </div>
@@ -1304,18 +1474,15 @@ with tab_analytics:
         if not items_for_analysis:
             st.warning("No records found in the selected view.")
         else:
+            deduped_analysis = filter_and_dedupe_claims(
+                items_for_analysis,
+                start_date=date(2000, 1, 1),
+                end_date=date(2099, 12, 31),
+            )
             records = []
-            for item in items_for_analysis:
-                raw_amt = item.get("amount_inr")
-                try:
-                    amt = float(raw_amt) if raw_amt is not None else 0.0
-                except Exception:
-                    amt = 0.0
-
-                if amt <= 0.0:
-                    continue
-
-                d_str = item.get("date") or item.get("claim_date") or ""
+            for item in deduped_analysis:
+                amt = float(item["amount_decimal"])
+                d_str = item["date"]
                 month_str = d_str[:7] if len(d_str) >= 7 else "Unknown"
 
                 gstin = item.get("gstin")
@@ -1327,8 +1494,8 @@ with tab_analytics:
                         "Month": month_str,
                         "Category": str(item.get("category", "commute")).title(),
                         "Provider": str(item.get("provider", "Unknown")),
-                        "From": item.get("pickup") or item.get("account_id") or "-",
-                        "To": item.get("drop") or item.get("billing_period") or "-",
+                        "From": item.get("details_a") or "-",
+                        "To": item.get("details_b") or "-",
                         "Amount": amt,
                         "Invoice_ID": item.get("invoice_id") or "-",
                         "Has_GSTIN": has_gstin,
@@ -1490,7 +1657,7 @@ with tab_reports:
         with c_exp_l:
             rep_period = st.selectbox(
                 "Report Period:",
-                ["All Dates", "Current Month", "Last 15 Days", "Last 30 Days", "Custom Date Range"],
+                ["All Dates", "Current Month", "Last 15 Days", "Last 30 Days", "Current FY (Apr–Mar)", "Custom Date Range"],
                 index=2 if PUBLIC_MODE else 0,
                 key="rep_period_select",
             )
@@ -1519,6 +1686,10 @@ with tab_reports:
         elif rep_period == "Last 30 Days":
             start_dt = today_d - timedelta(days=29)
             end_dt = today_d
+        elif rep_period == "Current FY (Apr–Mar)":
+            fy_year = today_d.year if today_d.month >= 4 else today_d.year - 1
+            start_dt = date(fy_year, 4, 1)
+            end_dt = today_d
         elif rep_period == "Custom Date Range":
             c_d1, c_d2 = st.columns(2)
             with c_d1:
@@ -1540,8 +1711,98 @@ with tab_reports:
         elif "Broadband" in rep_cat:
             verified = [r for r in verified if r.get("category") == "broadband"]
 
+        verified = assign_trip_directions(verified)
+
+        available_providers = sorted({r.get("provider", "Other") for r in verified})
+        from_suggestions = sorted(
+            {
+                (r.get("details_a") or "").strip()
+                for r in verified
+                if (r.get("details_a") or "").strip() not in ("", "-")
+            }
+        )
+        to_suggestions = sorted(
+            {
+                (r.get("details_b") or "").strip()
+                for r in verified
+                if (r.get("details_b") or "").strip() not in ("", "-")
+            }
+        )
+
+        c_q, c_dir, c_sched, c_from_sel, c_to_sel, c_prov_flt = st.columns([1.3, 1.0, 1.1, 1.1, 1.1, 0.9])
+        with c_q:
+            route_search = st.text_input(
+                "Search Route / Location",
+                value="",
+                placeholder="e.g. Ruby, Newtown, Uber...",
+                key="rep_route_search",
+            ).strip().lower()
+        with c_dir:
+            trip_dir_filter = st.selectbox(
+                "Trip Direction",
+                ["All", "Up (First Ride)", "Down (Return)"],
+                key="rep_trip_dir_filter",
+                help="First ride of each day is marked Up; subsequent rides that day are marked Down.",
+            )
+        with c_sched:
+            day_timing_filter = st.selectbox(
+                "Day / Timing",
+                ["All Days", "Office Days (Mon–Fri)", "Late-Night (≥ 8 PM)"],
+                key="rep_day_timing_filter",
+                help="Filter to weekday commutes or late-night rides (8:00 PM – 5:00 AM).",
+            )
+        with c_from_sel:
+            selected_from = st.selectbox(
+                "From (Pickup)",
+                options=["All"] + from_suggestions,
+                key="rep_from_select",
+            )
+        with c_to_sel:
+            selected_to = st.selectbox(
+                "To (Drop)",
+                options=["All"] + to_suggestions,
+                key="rep_to_select",
+            )
+        with c_prov_flt:
+            selected_provider = st.selectbox(
+                "Provider",
+                options=["All"] + available_providers,
+                key="rep_provider_select",
+            )
+
+        include_round_trip = False
+        if selected_from != "All" or selected_to != "All":
+            include_round_trip = st.checkbox(
+                "Include Return Trips (Up & Down) for selected From / To",
+                value=True,
+                key="rep_round_trip",
+            )
+
+        verified = filter_claims_by_route(
+            verified,
+            from_terms=[] if selected_from == "All" else [selected_from],
+            to_terms=[] if selected_to == "All" else [selected_to],
+            include_round_trip=include_round_trip,
+            providers=[] if selected_provider == "All" else [selected_provider],
+        )
+
+        if route_search:
+            verified = [
+                r for r in verified
+                if route_search in (r.get("details_a") or "").lower()
+                or route_search in (r.get("details_b") or "").lower()
+                or route_search in (r.get("provider") or "").lower()
+            ]
+
+        if trip_dir_filter.startswith("Up"):
+            verified = [r for r in verified if r.get("trip_direction") == "Up"]
+        elif trip_dir_filter.startswith("Down"):
+            verified = [r for r in verified if r.get("trip_direction") == "Down"]
+
+        verified = filter_claims_by_schedule_type(verified, day_timing_filter)
+
         if not verified:
-            st.warning("No valid claims found.")
+            st.warning("No valid claims match the selected filters.")
         else:
             if "rep_selected_map" not in st.session_state:
                 st.session_state["rep_selected_map"] = {}
@@ -1565,11 +1826,16 @@ with tab_reports:
                 seen_key_counts[base_key] = occ + 1
                 row_keys.append(f"{base_key}#{occ}")
 
-            st.markdown("---")
-            st.markdown("##### Select Claims to Include")
-            st.caption("Choose which rides or broadband bills you want to include in your reimbursement report and ZIP package.")
+            # Render Summary & Download bar ABOVE the table using a container slot
+            # so it stays in view while reflecting live checkbox edits with zero lag.
+            summary_slot = st.container()
 
-            b_sel_all, b_desel_all, _ = st.columns([1, 1, 4])
+            st.markdown("##### Select Claims to Include")
+            needs_time_backfill = any(
+                r.get("category") == "commute" and (r.get("ride_time") == "-" or r.get("details_a") == "-")
+                for r in verified
+            )
+            b_sel_all, b_desel_all, b_refresh, b_hint = st.columns([1, 1, 1.5, 2.5])
             with b_sel_all:
                 if st.button("Select All", key="rep_select_all_btn", width="stretch"):
                     for k in row_keys:
@@ -1582,12 +1848,50 @@ with tab_reports:
                         st.session_state["rep_selected_map"][k] = False
                     st.session_state["rep_editor_version"] += 1
                     st.rerun()
+            with b_refresh:
+                if needs_time_backfill and st.button(
+                    "Refresh Routes & Times",
+                    key="rep_backfill_btn",
+                    help="Re-extract pickup, drop, and ride timing for previously saved receipts.",
+                    width="stretch",
+                ):
+                    ledger = ClaimLedger(DB_PATH)
+                    updated_cnt = 0
+                    try:
+                        for r in verified:
+                            if r.get("category") != "commute":
+                                continue
+                            src_name = Path(r.get("source_file", "")).name
+                            if not src_name:
+                                continue
+                            candidate = next(OUTPUT_DIR.rglob(src_name), None)
+                            if candidate is None and (DATA_DIR / src_name).exists():
+                                candidate = DATA_DIR / src_name
+                            if candidate is not None and candidate.is_file():
+                                doc = extract_from_pdf_stream(candidate, filename=src_name, engine_mode="rule")
+                                ledger.update_route_and_time(
+                                    file_hash=r.get("file_hash", ""),
+                                    invoice_id=r.get("invoice_id"),
+                                    pickup=doc.pickup,
+                                    drop_loc=doc.drop,
+                                    ride_time=doc.ride_time,
+                                )
+                                updated_cnt += 1
+                    finally:
+                        ledger.close()
+                    st.session_state.processed_items = []
+                    st.success(f"Refreshed route & timing for {updated_cnt} receipt(s).")
+                    st.rerun()
+            with b_hint:
+                st.caption("Check or uncheck individual rides and bills below. Totals and downloads update automatically.")
 
             selected_map = st.session_state["rep_selected_map"]
             table_rows = [
                 {
                     "Claim?": bool(selected_map.get(k, True)),
                     "Date": r["date"],
+                    "Time": r.get("ride_time", "-"),
+                    "Trip": r.get("trip_direction", "-"),
                     "Category": r["category"].title(),
                     "Provider": r["provider"],
                     "From / Account": r.get("details_a", "-"),
@@ -1610,7 +1914,14 @@ with tab_reports:
                         "Claim?",
                         help="Include this receipt in the reimbursement ZIP & reports",
                         default=True,
-                    )
+                        width="small",
+                    ),
+                    "Date": st.column_config.TextColumn("Date", width="small"),
+                    "Time": st.column_config.TextColumn("Time", width="small"),
+                    "Trip": st.column_config.TextColumn("Trip", width="small"),
+                    "Category": st.column_config.TextColumn("Category", width="small"),
+                    "Provider": st.column_config.TextColumn("Provider", width="small"),
+                    "Amount (INR)": st.column_config.TextColumn("Amount (INR)", width="small"),
                 },
                 key=f"rep_items_editor_{st.session_state['rep_editor_version']}",
             )
@@ -1628,82 +1939,80 @@ with tab_reports:
                     "These are official passenger travel vouchers compliant with standard reimbursement guidelines."
                 )
 
+            with summary_slot:
+                if not selected_claims:
+                    st.warning("No claims selected. Check at least one item below to generate your reimbursement package.")
+                else:
+                    out_folder = OUTPUT_DIR / f"claim_{date.today().isoformat()}"
+                    csv_file, xlsx_file = write_claim_reports(selected_claims, start_dt, end_dt, out_folder)
+
+                    total_amt = sum((r["amount_decimal"] for r in selected_claims), Decimal("0.00"))
+                    commute_sub = sum((r["amount_decimal"] for r in selected_claims if r["category"] == "commute"), Decimal("0.00"))
+                    broadband_sub = sum((r["amount_decimal"] for r in selected_claims if r["category"] == "broadband"), Decimal("0.00"))
+                    gst_sub = sum(
+                        (
+                            (r["cgst_decimal"] or Decimal("0.00"))
+                            + (r["sgst_decimal"] or Decimal("0.00"))
+                            + (r["igst_decimal"] or Decimal("0.00"))
+                        )
+                        for r in selected_claims
+                    )
+
+                    with st.container(border=True):
+                        if rep_period != "All Dates":
+                            st.caption(f"Filtered to **{rep_period}** ({start_dt.isoformat()} to {end_dt.isoformat()}). Switch Report Period to **All Dates** to match All-Time Spend.")
+                        m1, m2, m3, m4 = st.columns(4)
+                        m1.metric("Total Claimable", f"₹{total_amt:,.2f}", f"{len(selected_claims)} of {len(verified)} selected")
+                        m2.metric("Commute Total", f"₹{commute_sub:,.2f}")
+                        m3.metric("Broadband Total", f"₹{broadband_sub:,.2f}")
+                        m4.metric("GST Eligible (ITC)", f"₹{gst_sub:,.2f}")
+
+                        zip_bytes, xlsx_bytes, csv_bytes, included_pdfs = build_claim_zip_bytes(
+                            selected_claims,
+                            start_dt,
+                            end_dt,
+                            OUTPUT_DIR,
+                            DATA_DIR,
+                        )
+                        period_slug = f"{start_dt.isoformat()}_to_{end_dt.isoformat()}"
+
+                        d1, d2, d3 = st.columns([2, 2, 2])
+                        with d1:
+                            st.download_button(
+                                label=f"Download Package (.zip · {included_pdfs} PDFs)",
+                                data=zip_bytes,
+                                file_name=f"Claim_{period_slug}.zip",
+                                mime="application/zip",
+                                type="primary",
+                                width="stretch",
+                            )
+                        with d2:
+                            st.download_button(
+                                label="Download Excel Report (.xlsx)",
+                                data=xlsx_bytes,
+                                file_name=f"Reimbursement_Claim_{period_slug}.xlsx",
+                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                width="stretch",
+                            )
+                        with d3:
+                            st.download_button(
+                                label="Download Summary CSV (.csv)",
+                                data=csv_bytes,
+                                file_name=f"Reimbursement_Claim_{period_slug}.csv",
+                                mime="text/csv",
+                                width="stretch",
+                            )
+
             st.markdown("---")
-            if not selected_claims:
-                st.warning("No claims selected. Check at least one item above to generate your reimbursement package.")
-            else:
-                out_folder = OUTPUT_DIR / f"claim_{date.today().isoformat()}"
-                csv_file, xlsx_file = write_claim_reports(selected_claims, start_dt, end_dt, out_folder)
-
-                total_amt = sum((r["amount_decimal"] for r in selected_claims), Decimal("0.00"))
-                commute_sub = sum((r["amount_decimal"] for r in selected_claims if r["category"] == "commute"), Decimal("0.00"))
-                broadband_sub = sum((r["amount_decimal"] for r in selected_claims if r["category"] == "broadband"), Decimal("0.00"))
-                gst_sub = sum(
-                    (
-                        (r["cgst_decimal"] or Decimal("0.00"))
-                        + (r["sgst_decimal"] or Decimal("0.00"))
-                        + (r["igst_decimal"] or Decimal("0.00"))
-                    )
-                    for r in selected_claims
+            with st.expander("Upcoming Features", expanded=False):
+                st.markdown(
+                    """
+- **Scheduled Route Email Summaries:** Automated Daily, Weekly, or Monthly route summaries (e.g. *Ruby ↔ Newtown*) with the `.zip` claim package emailed to your inbox.
+- **Metro, Rail, Fuel & FASTag Parsers:** Support for `Kolkata Metro`, `DMRC`, `Namma Metro`, `IRCTC/UTS`, `FASTag` tolls, and `HPCL / IOCL / BPCL` fuel receipts.
+- **Image / Photo Receipt OCR:** Extract fares and routes from camera photos and scanned receipts.
+- **HRMS Portal Export Presets:** One-click `.csv` / `.xlsx` templates tailored for `Zoho Expense`, `Keka`, `Darwinbox`, `greytHR`, and `SAP Concur`.
+                    """.strip()
                 )
-
-                # Summary metrics
-                m1, m2, m3, m4 = st.columns(4)
-                m1.metric("Total Claimable", f"₹{total_amt:,.2f}", f"{len(selected_claims)} of {len(verified)} selected")
-                m2.metric("Commute Total", f"₹{commute_sub:,.2f}")
-                m3.metric("Broadband Total", f"₹{broadband_sub:,.2f}")
-                m4.metric("GST Eligible (ITC)", f"₹{gst_sub:,.2f}")
-
-                st.write("")
-                with xlsx_file.open("rb") as f:
-                    xlsx_bytes = f.read()
-                with csv_file.open("rb") as f_csv:
-                    csv_bytes = f_csv.read()
-
-                # Build folder-wise ZIP package (Excel + CSV + matching downloaded PDFs for selected claims)
-                period_slug = f"{start_dt.isoformat()}_to_{end_dt.isoformat()}"
-                zip_buf = io.BytesIO()
-                included_pdfs = 0
-                with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                    zf.writestr(f"Claim_{period_slug}/Reimbursement_Claim_{period_slug}.xlsx", xlsx_bytes)
-                    zf.writestr(f"Claim_{period_slug}/Reimbursement_Claim_{period_slug}.csv", csv_bytes)
-                    seen_pdf_names: set[str] = set()
-                    for r in selected_claims:
-                        src_name = Path(r.get("source_file", "")).name
-                        if not src_name or src_name in seen_pdf_names:
-                            continue
-                        candidate = next(OUTPUT_DIR.rglob(src_name), None)
-                        if candidate is None and (DATA_DIR / src_name).exists():
-                            candidate = DATA_DIR / src_name
-                        if candidate is not None and candidate.is_file():
-                            zf.write(candidate, arcname=f"Claim_{period_slug}/receipts/{src_name}")
-                            seen_pdf_names.add(src_name)
-                            included_pdfs += 1
-                zip_bytes = zip_buf.getvalue()
-
-                d1, d2, d3 = st.columns([2, 2, 2])
-                with d1:
-                    st.download_button(
-                        label=f"Download Package (.zip · {included_pdfs} PDFs)",
-                        data=zip_bytes,
-                        file_name=f"Claim_{period_slug}.zip",
-                        mime="application/zip",
-                        type="primary",
-                    )
-                with d2:
-                    st.download_button(
-                        label="Download Excel Report (.xlsx)",
-                        data=xlsx_bytes,
-                        file_name=f"Reimbursement_Claim_{period_slug}.xlsx",
-                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    )
-                with d3:
-                    st.download_button(
-                        label="Download Summary CSV (.csv)",
-                        data=csv_bytes,
-                        file_name=f"Reimbursement_Claim_{period_slug}.csv",
-                        mime="text/csv",
-                    )
 
 # ----------------------------------------------------
 # TAB 4: Audit Logs (local mode only)

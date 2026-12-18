@@ -10,11 +10,13 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.reporter import (
+    assign_trip_directions,
     clean_category,
     clean_gstin,
     clean_invoice_id,
     clean_provider,
     filter_and_dedupe_claims,
+    filter_claims_by_schedule_type,
     mask_identifier,
     parse_claim_date,
     parse_fare_inr,
@@ -161,6 +163,33 @@ class TestReporter(unittest.TestCase):
             self.assertTrue(xlsx_path.exists())
             self.assertGreater(csv_path.stat().st_size, 0)
             self.assertGreater(xlsx_path.stat().st_size, 0)
+
+    def test_assign_trip_directions(self):
+        claims = [
+            {"date": "2026-12-10", "category": "commute", "ride_time": "07:00 PM → 07:40 PM"},
+            {"date": "2026-12-10", "category": "commute", "ride_time": "10:00 AM → 10:35 AM"},
+            {"date": "2026-12-11", "category": "broadband", "ride_time": "-"},
+            {"date": "2026-12-12", "category": "commute", "ride_time": "07:30 PM"},
+            {"date": "2026-12-13", "category": "commute", "ride_time": "09:30 AM"},
+        ]
+        res = assign_trip_directions(claims)
+        self.assertEqual(res[0]["trip_direction"], "Down")
+        self.assertEqual(res[1]["trip_direction"], "Up")
+        self.assertEqual(res[2]["trip_direction"], "-")
+        self.assertEqual(res[3]["trip_direction"], "Down")
+        self.assertEqual(res[4]["trip_direction"], "Up")
+
+    def test_filter_claims_by_schedule_type(self):
+        claims = [
+            {"date": "2026-12-18", "ride_time": "10:00 AM"},  # Friday
+            {"date": "2026-12-19", "ride_time": "09:30 PM"},  # Saturday late night
+            {"date": "2026-12-17", "ride_time": "11:15 PM"},  # Thursday late night
+        ]
+        office_only = filter_claims_by_schedule_type(claims, "Office Days (Mon–Fri)")
+        self.assertEqual([c["date"] for c in office_only], ["2026-12-18", "2026-12-17"])
+
+        late_only = filter_claims_by_schedule_type(claims, "Late-Night (≥ 8 PM)")
+        self.assertEqual([c["date"] for c in late_only], ["2026-12-19", "2026-12-17"])
 
 
 if __name__ == "__main__":

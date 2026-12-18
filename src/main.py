@@ -13,12 +13,20 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from src.emailer import build_claim_zip_bytes, is_schedule_due, send_claim_summary_email
 from src.extractor import extract_claim_document, read_pdf_text
 from src.fetcher import fetch_commute_pdfs
 from src.gmail_oauth import fetch_gmail_oauth_pdfs, is_authenticated as is_google_authenticated
-from src.ledger import ClaimLedger, file_sha256, tighten_permissions
+from src.ledger import (
+    ClaimLedger,
+    file_sha256,
+    list_scheduled_reports,
+    load_historical_claims_from_db,
+    mark_schedule_sent,
+    tighten_permissions,
+)
 from src.logger import end_lifecycle_run, get_module_logger, start_lifecycle_run
-from src.reporter import filter_and_dedupe_claims, write_claim_reports
+from src.reporter import filter_and_dedupe_claims, filter_claims_by_route, write_claim_reports
 
 logger = get_module_logger("main")
 
@@ -127,13 +135,91 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Mask broadband customer/account numbers in exported CSV/Excel reports",
     )
+    parser.add_argument(
+        "--send-scheduled",
+        action="store_true",
+        help="Evaluate saved email schedules in data/claims.db and send any due route-filtered summaries",
+    )
     return parser
+
+
+def _resolve_schedule_period(period_name: str) -> tuple[date, date]:
+    today_d = date.today()
+    if period_name == "Current Month":
+        return date(today_d.year, today_d.month, 1), today_d
+    if period_name == "Last 15 Days":
+        return today_d - timedelta(days=14), today_d
+    if period_name == "Last 30 Days":
+        return today_d - timedelta(days=29), today_d
+    return date(2020, 1, 1), date(2030, 12, 31)
+
+
+def run_due_schedules(db_path: Path, output_dir: Path, data_dir: Path) -> None:
+    schedules = list_scheduled_reports(db_path)
+    if not schedules:
+        emit("No scheduled email reports configured.")
+        return
+
+    all_items = load_historical_claims_from_db(db_path)
+    for sch in schedules:
+        if not is_schedule_due(sch):
+            continue
+        start_dt, end_dt = _resolve_schedule_period(sch.get("period", "Current Month"))
+        verified = filter_and_dedupe_claims(
+            all_items,
+            start_date=start_dt,
+            end_date=end_dt,
+            mask_account=bool(sch.get("mask_account")),
+        )
+        cat = sch.get("category", "")
+        if "Rides" in cat:
+            verified = [r for r in verified if r.get("category") == "commute"]
+        elif "Broadband" in cat:
+            verified = [r for r in verified if r.get("category") == "broadband"]
+
+        from_terms = [t.strip() for t in (sch.get("from_filter") or "").split(",") if t.strip()]
+        to_terms = [t.strip() for t in (sch.get("to_filter") or "").split(",") if t.strip()]
+        verified = filter_claims_by_route(
+            verified,
+            from_terms=from_terms,
+            to_terms=to_terms,
+            include_round_trip=bool(sch.get("include_round_trip")),
+        )
+        if not verified:
+            emit(f"[skip] Schedule #{sch['id']} matched 0 claims.")
+            continue
+
+        zip_bytes, _, _, _ = build_claim_zip_bytes(verified, start_dt, end_dt, output_dir, data_dir)
+        route_label = (
+            f"{sch.get('from_filter') or 'Any'} ↔ {sch.get('to_filter') or 'Any'}"
+            if sch.get("include_round_trip")
+            else f"{sch.get('from_filter') or 'Any'} → {sch.get('to_filter') or 'Any'}"
+        )
+        send_claim_summary_email(
+            recipient_email=sch["recipient_email"],
+            claims=verified,
+            start_dt=start_dt,
+            end_dt=end_dt,
+            zip_bytes=zip_bytes,
+            route_label=route_label,
+        )
+        mark_schedule_sent(int(sch["id"]), date.today().isoformat(), db_path=db_path)
+        emit(f"[sent] Schedule #{sch['id']} ({len(verified)} items) -> {sch['recipient_email']}")
 
 
 def main() -> None:
     load_dotenv_file(PROJECT_ROOT / ".env")
     config = load_user_config(PROJECT_ROOT / "claim_config.json")
     args = build_arg_parser().parse_args()
+
+    if args.send_scheduled:
+        base_out = PROJECT_ROOT / config.get("default_output_dir", "claims")
+        run_due_schedules(
+            db_path=PROJECT_ROOT / "data" / "claims.db",
+            output_dir=base_out,
+            data_dir=PROJECT_ROOT / "data",
+        )
+        return
 
     start_dt, end_dt = resolve_date_window(args, config)
     batch_tag = f"{start_dt.isoformat()}_to_{end_dt.isoformat()}"

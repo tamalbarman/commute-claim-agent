@@ -240,6 +240,7 @@ def filter_and_dedupe_claims(
         valid_items.append(
             {
                 "date": claim_dt.isoformat(),
+                "ride_time": (item.get("ride_time") or "-").strip() or "-",
                 "category": category,
                 "provider": provider,
                 "invoice_id": invoice_id or "-",
@@ -402,3 +403,115 @@ def write_claim_reports(
     tighten_permissions(csv_path, is_dir=False)
     tighten_permissions(xlsx_path, is_dir=False)
     return csv_path, xlsx_path
+
+
+def _side_matches(val: str, terms: list[str]) -> bool:
+    if not terms:
+        return True
+    low_val = val.lower()
+    return any(val == t or t.strip().lower() in low_val for t in terms if t.strip())
+
+
+def filter_claims_by_route(
+    claims: list[dict],
+    from_terms: list[str] | None = None,
+    to_terms: list[str] | None = None,
+    include_round_trip: bool = False,
+    providers: list[str] | None = None,
+) -> list[dict]:
+    """Filters verified claims by From/To location terms (with optional Up & Down round-trip) and providers."""
+    from_list = [t for t in (from_terms or []) if t and t.strip()]
+    to_list = [t for t in (to_terms or []) if t and t.strip()]
+    prov_list = [p for p in (providers or []) if p and p.strip()]
+
+    result = claims
+    if from_list or to_list:
+        filtered = []
+        for r in result:
+            loc_a = (r.get("details_a") or "").strip()
+            loc_b = (r.get("details_b") or "").strip()
+            forward_ok = _side_matches(loc_a, from_list) and _side_matches(loc_b, to_list)
+            reverse_ok = include_round_trip and (
+                _side_matches(loc_b, from_list) and _side_matches(loc_a, to_list)
+            )
+            if forward_ok or reverse_ok:
+                filtered.append(r)
+        result = filtered
+
+    if prov_list:
+        result = [r for r in result if r.get("provider") in prov_list]
+
+    return result
+
+
+def _parse_start_minutes(ride_time: str | None) -> int | None:
+    """Parses the start timestamp of a ride (e.g. '10:00 AM → 10:35 AM' or '19:00') into minutes since midnight."""
+    if not ride_time or ride_time.strip() == "-":
+        return None
+    first_part = ride_time.split("→", 1)[0].strip()
+    m_ampm = re.search(r"\b(\d{1,2}):(\d{2})\s*(AM|PM)\b", first_part, re.I)
+    if m_ampm:
+        hh = int(m_ampm.group(1))
+        mm = int(m_ampm.group(2))
+        ampm = m_ampm.group(3).upper()
+        if hh == 12:
+            hh = 0
+        if ampm == "PM":
+            hh += 12
+        return hh * 60 + mm
+    m_24 = re.search(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", first_part)
+    if m_24:
+        return int(m_24.group(1)) * 60 + int(m_24.group(2))
+    return None
+
+
+def assign_trip_directions(claims: list[dict]) -> list[dict]:
+    """Labels each commute ride as 'Up' (earliest ride of the day) or 'Down' (subsequent rides that day)."""
+    by_date: dict[str, list[tuple[int, int | None]]] = defaultdict(list)
+    for idx, r in enumerate(claims):
+        if r.get("category") == "commute":
+            mins = _parse_start_minutes(r.get("ride_time"))
+            by_date[str(r.get("date", ""))].append((idx, mins))
+        else:
+            r["trip_direction"] = "-"
+
+    for _dt, entries in by_date.items():
+        if len(entries) == 1:
+            idx, mins = entries[0]
+            if mins is not None and mins >= 14 * 60:
+                claims[idx]["trip_direction"] = "Down"
+            else:
+                claims[idx]["trip_direction"] = "Up"
+            continue
+
+        timed = [(idx, mins) for idx, mins in entries if mins is not None]
+        if timed:
+            min_mins = min(mins for _, mins in timed)
+            up_idx = next(idx for idx, mins in timed if mins == min_mins)
+        else:
+            up_idx = entries[0][0]
+        for idx, _mins in entries:
+            claims[idx]["trip_direction"] = "Up" if idx == up_idx else "Down"
+
+    return claims
+
+
+def filter_claims_by_schedule_type(claims: list[dict], mode: str) -> list[dict]:
+    """Filters claims by 'All Days', 'Office Days (Mon–Fri)', or 'Late-Night (≥ 8 PM)'."""
+    if not mode or mode == "All Days":
+        return claims
+    if "Office Days" in mode:
+        kept = []
+        for r in claims:
+            dt = parse_claim_date(r.get("date"))
+            if dt is not None and dt.weekday() < 5:
+                kept.append(r)
+        return kept
+    if "Late-Night" in mode:
+        kept = []
+        for r in claims:
+            mins = _parse_start_minutes(r.get("ride_time"))
+            if mins is not None and (mins >= 20 * 60 or mins < 5 * 60):
+                kept.append(r)
+        return kept
+    return claims

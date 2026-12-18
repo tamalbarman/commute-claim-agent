@@ -37,6 +37,7 @@ class ClaimDocument(BaseModel):
     gstin: str | None = Field(default=None)
     billing_period: str | None = Field(default=None)
     claim_date: str | None = Field(default=None, description="YYYY-MM-DD")
+    ride_time: str | None = Field(default=None)
     pickup: str | None = Field(default=None)
     drop: str | None = Field(default=None)
     account_id: str | None = Field(default=None)
@@ -168,7 +169,13 @@ def apply_guardrails(doc: ClaimDocument, doc_text: str, filename: str = "") -> C
             doc.provider = "Uber"
         elif "ola" in low or "ani technologies" in low:
             doc.provider = "Ola"
-        elif "yatri sathi" in low or "yatrisathi" in low or "wbtidcl" in low:
+        elif (
+            "yatri sathi" in low
+            or "yatrisathi" in low
+            or "wbtidcl" in low
+            or "moving tech" in low
+            or ("rides taken on" in low and "vehicle number" in low and "ride id" in low)
+        ):
             doc.provider = "Yatri Sathi"
         elif "indrive" in low or "indriver" in low:
             doc.provider = "inDrive"
@@ -243,6 +250,10 @@ def apply_guardrails(doc: ClaimDocument, doc_text: str, filename: str = "") -> C
     # 7. GSTIN checksum / pattern validation
     doc.gstin = normalize_gstin(doc.gstin, fallback_text=doc_text)
 
+    # 8. Ride timing recovery for commute receipts
+    if doc.category == "commute" and not doc.ride_time:
+        doc.ride_time = _extract_ride_time(doc_text)
+
     return doc
 
 
@@ -258,7 +269,13 @@ def fallback_rule_based_parse(doc_text: str, filename: str = "") -> ClaimDocumen
         prov = "Uber"
     elif "ola" in low or "ani technologies" in low or "sukchar" in low:
         prov = "Ola"
-    elif "yatri sathi" in low or "yatrisathi" in low or "wbtidcl" in low:
+    elif (
+        "yatri sathi" in low
+        or "yatrisathi" in low
+        or "wbtidcl" in low
+        or "moving tech" in low
+        or ("rides taken on" in low and "vehicle number" in low and "ride id" in low)
+    ):
         prov = "Yatri Sathi"
     elif "indrive" in low or "indriver" in low:
         prov = "inDrive"
@@ -334,6 +351,16 @@ def fallback_rule_based_parse(doc_text: str, filename: str = "") -> ClaimDocumen
             m, d, y = m_dt2.group(1)[:3].lower(), m_dt2.group(2), m_dt2.group(3)
             if m in MONTH_MAP:
                 c_date = f"{int(y):04d}-{MONTH_MAP[m]:02d}-{int(d):02d}"
+    if not c_date:
+        m_iso = re.search(r"\b(20\d{2})-(\d{2})-(\d{2})\b", doc_text)
+        if m_iso:
+            c_date = f"{m_iso.group(1)}-{m_iso.group(2)}-{m_iso.group(3)}"
+    if not c_date:
+        m_dmy = re.search(r"\b(\d{1,2})[/-](\d{1,2})[/-](20\d{2})\b", doc_text)
+        if m_dmy:
+            dd, mm, yyyy = int(m_dmy.group(1)), int(m_dmy.group(2)), int(m_dmy.group(3))
+            if 1 <= mm <= 12 and 1 <= dd <= 31:
+                c_date = f"{yyyy:04d}-{mm:02d}-{dd:02d}"
 
     # Amount
     amt = 0.0
@@ -388,6 +415,7 @@ def fallback_rule_based_parse(doc_text: str, filename: str = "") -> ClaimDocumen
     taxable = round(amt / 1.18, 2) if amt > 0 else 0.0
     gst_split = round((amt - taxable) / 2, 2)
     pickup, drop = _extract_route_locations(doc_text) if cat == "commute" else (None, None)
+    ride_time = _extract_ride_time(doc_text) if cat == "commute" else None
 
     return ClaimDocument(
         category=cat,
@@ -395,6 +423,7 @@ def fallback_rule_based_parse(doc_text: str, filename: str = "") -> ClaimDocumen
         invoice_id=inv or "-",
         gstin=gstin,
         claim_date=c_date,
+        ride_time=ride_time,
         pickup=pickup,
         drop=drop,
         amount_inr=amt,
@@ -405,13 +434,41 @@ def fallback_rule_based_parse(doc_text: str, filename: str = "") -> ClaimDocumen
     )
 
 
+def _extract_ride_time(doc_text: str) -> str | None:
+    """Extracts pickup/drop ride timing (e.g. '5:29 PM → 5:56 PM' or '09:15 AM') from commute receipts."""
+    if not doc_text:
+        return None
+    ampm_matches = re.findall(r"\b(\d{1,2}:\d{2}\s*(?:AM|PM))\b", doc_text, re.I)
+    times: list[str] = []
+    for raw in ampm_matches:
+        norm = re.sub(r"\s+", " ", raw.strip().upper())
+        if norm not in times:
+            times.append(norm)
+    if not times:
+        m24 = re.findall(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", doc_text)
+        for hh, mm in m24:
+            norm = f"{int(hh):02d}:{mm}"
+            if norm not in times:
+                times.append(norm)
+    if not times:
+        return None
+    if len(times) >= 2:
+        return f"{times[0]} → {times[-1]}"
+    return times[0]
+
+
 def _clean_location(raw: str | None) -> str | None:
     if not raw:
         return None
     cleaned = re.sub(r"\s+", " ", raw).strip(" :-–—|,\t")
     # Strip trailing time/fare noise if accidentally captured on same line
     cleaned = re.split(r"\s+(?:fare|total|amount|rs\.?|inr|₹)\b", cleaned, maxsplit=1, flags=re.I)[0].strip(" :-–—,")
-    if len(cleaned) < 3:
+    if len(cleaned) < 3 or "@" in cleaned:
+        return None
+    if re.fullmatch(r"\d{1,2}:\d{2}(?:\s*(?:AM|PM))?", cleaned, re.I):
+        return None
+    low = cleaned.lower()
+    if low in ("customer", "passenger", "support", "invoice", "receipt", "unknown", "na", "n/a"):
         return None
     return cleaned[:120]
 
@@ -422,7 +479,7 @@ def _extract_route_locations(doc_text: str) -> tuple[str | None, str | None]:
     drop: str | None = None
 
     m_pickup = re.search(
-        r"(?:pick[\s\-]?up(?:\s+location|\s+address|\s+point)?|from(?:\s+location)?|origin|start(?:\s+location)?)\s*[:\-–]\s*([^\n\r]{3,140})",
+        r"(?:^|\n)\s*(?:pick[\s\-]?up(?:\s+location|\s+address|\s+point)?|source(?:\s+location|\s+address)?|from(?:\s+location)?|origin|start(?:\s+location)?)\s*[:\-–]\s*([^\n\r]{3,140})",
         doc_text,
         re.I,
     )
@@ -430,7 +487,7 @@ def _extract_route_locations(doc_text: str) -> tuple[str | None, str | None]:
         pickup = _clean_location(m_pickup.group(1))
 
     m_drop = re.search(
-        r"(?:drop[\s\-]?(?:off)?(?:\s+location|\s+address|\s+point)?|destination(?:\s+location|\s+address)?|to(?:\s+location)?|end(?:\s+location)?)\s*[:\-–]\s*([^\n\r]{3,140})",
+        r"(?:^|\n)\s*(?:drop[\s\-]?(?:off)?(?:\s+location|\s+address|\s+point)?|destination(?:\s+location|\s+address)?|to(?:\s+location)?|end(?:\s+location)?)\s*[:\-–]\s*([^\n\r]{3,140})",
         doc_text,
         re.I,
     )
@@ -440,13 +497,16 @@ def _extract_route_locations(doc_text: str) -> tuple[str | None, str | None]:
     # Fallback 1: "Route: Place A -> Place B" or "Place A → Place B"
     if not pickup or not drop:
         m_route = re.search(
-            r"(?:route|trip)?\s*[:\-]?\s*([A-Za-z0-9][^\n\r→]{2,60}?)\s*(?:->|→)\s*([A-Za-z0-9][^\n\r]{2,60})",
+            r"(?:route|trip)?\s*[:\-]?\s*([A-Za-z][^\n\r→]{2,60}?)\s*(?:->|→)\s*([A-Za-z][^\n\r]{2,60})",
             doc_text,
             re.I,
         )
         if m_route:
-            pickup = pickup or _clean_location(m_route.group(1))
-            drop = drop or _clean_location(m_route.group(2))
+            cand_a = _clean_location(m_route.group(1))
+            cand_b = _clean_location(m_route.group(2))
+            if cand_a and cand_b:
+                pickup = pickup or cand_a
+                drop = drop or cand_b
 
     # Fallback 2: Timestamp-prefixed address lines (e.g. Uber: "5:29 PM\n<Pickup>\n5:56 PM\n<Drop>")
     if not pickup or not drop:

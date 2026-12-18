@@ -83,6 +83,50 @@ class TestExtractor(unittest.TestCase):
         checked_gst = apply_guardrails(doc_gst, "Sample 19AABCR7229C1Z5 text 500")
         self.assertEqual(checked_gst.gstin, "19AABCR7229C1Z5")
 
+    def test_yatri_sathi_numeric_date_and_source_destination(self):
+        doc_text = (
+            "Yatri Sathi Trip Summary\n"
+            "Date: 18/12/2026\n"
+            "Time: 09:15 AM\n"
+            "Source: Ruby Hospital, Kasba\n"
+            "Destination: New Town, Action Area I\n"
+            "Total Fare: ₹185.00\n"
+        )
+        doc = fallback_rule_based_parse(doc_text, filename="yatrisathi_123.pdf")
+        self.assertEqual(doc.provider, "Yatri Sathi")
+        self.assertEqual(doc.category, "commute")
+        self.assertEqual(doc.claim_date, "2026-12-18")
+        self.assertEqual(doc.ride_time, "09:15 AM")
+        self.assertEqual(doc.pickup, "Ruby Hospital, Kasba")
+        self.assertEqual(doc.drop, "New Town, Action Area I")
+        self.assertEqual(doc.amount_inr, 185.0)
+
+    def test_yatri_sathi_image_logo_pdf_signature(self):
+        doc_text = (
+            "Hey User, here's your invoice\n"
+            "1 rides taken on Dec 14 - Dec 14, 2026\n"
+            "Total Fare\n"
+            "₹107.00\n"
+            "14 Dec, 2026\n"
+            "Ride Fare: ₹107\n"
+            "DRIVER NAME\n"
+            "TEST DRIVER\n"
+            "VEHICLE NUMBER\n"
+            "WB96Q3549\n"
+            "RIDE ID\n"
+            "9Q8eDIalaw\n"
+            "10:06 AM\n"
+            "Salt Lake Sector V, Bidhannagar, West Bengal\n"
+            "10:26 AM\n"
+            "East Kolkata Township, Sector I, Kolkata, West Bengal\n"
+        )
+        doc = fallback_rule_based_parse(doc_text, filename="invoice_nhJpjkDwzr.pdf")
+        self.assertEqual(doc.provider, "Yatri Sathi")
+        self.assertEqual(doc.claim_date, "2026-12-14")
+        self.assertEqual(doc.ride_time, "10:06 AM → 10:26 AM")
+        self.assertEqual(doc.invoice_id, "9Q8eDIalaw")
+        self.assertEqual(doc.amount_inr, 107.0)
+
 
 if __name__ == "__main__":
     unittest.main()
