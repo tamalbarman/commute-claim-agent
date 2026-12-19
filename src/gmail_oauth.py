@@ -13,7 +13,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlencode, urlparse
+from urllib.parse import parse_qs, unquote, urlencode, urljoin, urlparse
 
 import requests
 
@@ -129,30 +129,44 @@ def _extract_email_bodies_and_links(payload: dict) -> tuple[str, list[str]]:
 
 def _try_download_linked_pdf(url: str) -> bytes | None:
     """Attempts to download a direct/signed PDF receipt from an allowlisted HTTPS URL."""
-    if not _is_allowed_receipt_url(url):
-        return None
+    current_url = url
+    max_redirects = 3
     try:
-        resp = requests.get(
-            url,
-            timeout=12,
-            allow_redirects=True,
-            stream=True,
-            headers={"User-Agent": "CommuteClaimAgent/1.0"},
-        )
-        if resp.status_code != 200 or not _is_allowed_receipt_url(resp.url):
-            return None
-        chunks: list[bytes] = []
-        total = 0
-        for chunk in resp.iter_content(chunk_size=65536):
-            if not chunk:
-                continue
-            total += len(chunk)
-            if total > MAX_PDF_BYTES:
+        for _ in range(max_redirects + 1):
+            if not _is_allowed_receipt_url(current_url):
                 return None
-            chunks.append(chunk)
-        pdf_bytes = b"".join(chunks)
-        if pdf_bytes.startswith(b"%PDF-"):
-            return pdf_bytes
+            resp = requests.get(
+                current_url,
+                timeout=12,
+                allow_redirects=False,
+                stream=True,
+                headers={"User-Agent": "CommuteClaimAgent/1.0"},
+            )
+            if resp.status_code in (301, 302, 303, 307, 308):
+                location = (resp.headers.get("Location") or "").strip()
+                resp.close()
+                if not location:
+                    return None
+                current_url = urljoin(current_url, location)
+                continue
+            try:
+                if resp.status_code != 200:
+                    return None
+                chunks: list[bytes] = []
+                total = 0
+                for chunk in resp.iter_content(chunk_size=65536):
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if total > MAX_PDF_BYTES:
+                        return None
+                    chunks.append(chunk)
+                pdf_bytes = b"".join(chunks)
+                if pdf_bytes.startswith(b"%PDF-"):
+                    return pdf_bytes
+                return None
+            finally:
+                resp.close()
     except Exception as exc:
         logger.debug("Linked PDF fetch skipped for %s: %s", url, exc)
     return None

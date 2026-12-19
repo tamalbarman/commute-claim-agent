@@ -172,6 +172,36 @@ class TestGmailOAuth(unittest.TestCase):
         self.assertNotIn("color:red", text)
         self.assertEqual(links, ["https://riders.uber.com/trips/abc/receipt.pdf"])
 
+    def test_try_download_linked_pdf_blocks_off_domain_redirect(self):
+        from unittest.mock import MagicMock, patch
+
+        redirect_resp = MagicMock()
+        redirect_resp.status_code = 302
+        redirect_resp.headers = {"Location": "http://169.254.169.254/latest/meta-data"}
+
+        with patch("src.gmail_oauth.requests.get", return_value=redirect_resp) as mock_get:
+            result = oauth._try_download_linked_pdf("https://riders.uber.com/trips/123/receipt")
+            self.assertIsNone(result)
+            # Must stop after the first response and never request the disallowed redirect target
+            self.assertEqual(mock_get.call_count, 1)
+            self.assertFalse(mock_get.call_args.kwargs.get("allow_redirects"))
+
+    def test_try_download_linked_pdf_allows_on_domain_redirect(self):
+        from unittest.mock import MagicMock, patch
+
+        redirect_resp = MagicMock()
+        redirect_resp.status_code = 302
+        redirect_resp.headers = {"Location": "https://cdn.uber.com/receipts/123.pdf"}
+
+        pdf_resp = MagicMock()
+        pdf_resp.status_code = 200
+        pdf_resp.iter_content.return_value = [b"%PDF-1.4\n..."]
+
+        with patch("src.gmail_oauth.requests.get", side_effect=[redirect_resp, pdf_resp]) as mock_get:
+            result = oauth._try_download_linked_pdf("https://riders.uber.com/trips/123/receipt")
+            self.assertEqual(result, b"%PDF-1.4\n...")
+            self.assertEqual(mock_get.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
