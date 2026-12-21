@@ -114,6 +114,8 @@ export default function App() {
   const [chartView, setChartView] = useState<ChartView>('area');
   const [datePreset, setDatePreset] = useState<DatePreset>('1y');
   const [booting, setBooting] = useState(true);
+  const [bootElapsed, setBootElapsed] = useState(0);
+  const [bootError, setBootError] = useState<string | null>(null);
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [auth, setAuth] = useState<AuthState | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -201,19 +203,33 @@ export default function App() {
     setTimeout(() => setToast(null), 4000);
   };
 
-  useEffect(() => {
-    (async () => {
-      try {
-        const [cfg, me] = await Promise.all([api.getConfig(), api.getMe()]);
-        setConfig(cfg);
-        setAuth(me);
-      } catch (e) {
-        setAuthError(e instanceof Error ? e.message : 'Unable to reach API server');
-      } finally {
-        setBooting(false);
-      }
-    })();
+  const bootApp = useCallback(async () => {
+    setBooting(true);
+    setBootError(null);
+    setBootElapsed(0);
+    try {
+      const [cfg, me] = await Promise.all([api.getConfig(), api.getMe()]);
+      setConfig(cfg);
+      setAuth(me);
+      setAuthError((prev) => (prev?.includes('Unable to reach') ? null : prev));
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Unable to reach API server';
+      setBootError(msg);
+      setAuthError(msg);
+    } finally {
+      setBooting(false);
+    }
   }, []);
+
+  useEffect(() => {
+    bootApp();
+  }, [bootApp]);
+
+  useEffect(() => {
+    if (!booting) return;
+    const t = window.setInterval(() => setBootElapsed((s) => s + 1), 1000);
+    return () => clearInterval(t);
+  }, [booting]);
 
   const fetchClaims = useCallback(async () => {
     if (!auth) return;
@@ -534,15 +550,67 @@ export default function App() {
   }, [claims, data]);
 
   if (booting) {
+    const statusText =
+      bootElapsed < 3
+        ? 'Loading workspace…'
+        : bootElapsed < 10
+        ? 'Connecting to ClaimPulse server…'
+        : 'Waking up cloud server — this only happens after idle time…';
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#f4f5f7] dark:bg-[#0a0c10]">
-        <div className="flex flex-col items-center gap-3">
+      <div className="min-h-screen season-canvas flex items-center justify-center px-6">
+        <div className="flex flex-col items-center text-center max-w-xs w-full animate-fade-up">
+          <div className="relative">
+            <span className="absolute -inset-3 rounded-[26px] bg-emerald-500/15 blur-xl animate-pulse" />
+            <img
+              src="/icon.png"
+              alt="ClaimPulse"
+              className="relative h-14 w-14 rounded-2xl shadow-xl ring-1 ring-black/5 dark:ring-white/10 object-cover animate-float"
+            />
+          </div>
+          <div className="mt-5 text-[15px] font-bold tracking-tight text-[#0d1117] dark:text-white">
+            ClaimPulse
+          </div>
+          <div className="mt-3 h-1 w-44 rounded-full bg-slate-200/80 dark:bg-white/10 overflow-hidden">
+            <div className="boot-progress-bar h-full w-1/2 rounded-full bg-emerald-500" />
+          </div>
+          <p className="mt-3 text-xs font-medium text-slate-500 dark:text-slate-400 transition-all">
+            {statusText}
+          </p>
+          {bootElapsed >= 10 && (
+            <span className="mt-1.5 text-[10px] font-mono text-slate-400 tabular-nums">
+              {bootElapsed}s elapsed
+            </span>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (bootError && !config) {
+    return (
+      <div className="min-h-screen season-canvas flex items-center justify-center px-6">
+        <div className="fintech-card max-w-sm w-full p-7 text-center space-y-4 animate-fade-up">
           <img
             src="/icon.png"
             alt="ClaimPulse"
-            className="h-12 w-12 rounded-2xl shadow-lg animate-pulse object-cover"
+            className="h-12 w-12 rounded-2xl mx-auto shadow-md object-cover"
           />
-          <span className="text-xs font-medium text-slate-500">Loading workspace…</span>
+          <div>
+            <h1 className="text-base font-bold text-[#0d1117] dark:text-white">
+              Connection taking too long
+            </h1>
+            <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              {bootError}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={bootApp}
+            className="fintech-pill-primary w-full justify-center"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Retry Connection
+          </button>
         </div>
       </div>
     );

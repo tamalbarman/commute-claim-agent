@@ -217,7 +217,46 @@
 
 @media (prefers-reduced-motion: reduce) {
   .animate-bar-wave,
-  .animate-float {
+  .animate-float,
+  .boot-progress-bar,
+  .loader-shimmer {
     animation: none !important;
   }
+}
+
+@keyframes boot-indeterminate {
+  0% { transform: translateX(-100%) scaleX(0.45); }
+  50% { transform: translateX(40%) scaleX(0.65); }
+  100% { transform: translateX(220%) scaleX(0.45); }
+}
+
+.boot-progress-bar {
+  animation: boot-indeterminate 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  transform-origin: left center;
+}
+
+@keyframes shimmer-sweep {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+.loader-shimmer {
+  background: linear-gradient(
+    90deg,
+    rgba(226, 232, 240, 0.55) 25%,
+    rgba(241, 245, 249, 0.95) 50%,
+    rgba(226, 232, 240, 0.55) 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer-sweep 1.5s ease-in-out infinite;
+}
+
+.dark .loader-shimmer {
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.05) 25%,
+    rgba(255, 255, 255, 0.12) 50%,
+    rgba(255, 255, 255, 0.05) 75%
+  );
+  background-size: 200% 100%;
 }

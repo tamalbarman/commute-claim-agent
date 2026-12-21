@@ -22,6 +22,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new Error(detail);
   }
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error(
+      'Unable to reach the ClaimPulse API server (received HTML instead of JSON). Verify VITE_API_URL or that the backend is running.'
+    );
+  }
   return res.json() as Promise<T>;
 }
 
