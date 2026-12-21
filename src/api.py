@@ -1,0 +1,561 @@
+"""FastAPI REST backend for Commute & Broadband Claim Agent.
+
+Provides Google OAuth 2.0 PKCE session endpoints, Gmail receipt sync,
+local PDF upload (disabled in PUBLIC_MODE), analytics/filter queries,
+and selective ZIP/XLSX/CSV claim package exports.
+"""
+
+from __future__ import annotations
+
+import os
+import secrets
+import time
+from datetime import date, timedelta
+from typing import Any
+from urllib.parse import quote
+
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse, StreamingResponse
+from pydantic import BaseModel, Field
+
+from src.extractor import check_cloud_llm_status, check_ollama_status
+from src.gmail_oauth import (
+    build_authorization_url,
+    exchange_code_for_token,
+    get_google_user_profile,
+    has_gmail_readonly_scope,
+    is_authenticated as is_google_authenticated,
+    is_oauth_configured,
+    revoke_oauth_access,
+)
+from src.logger import current_local_datetime, get_recent_lifecycle_runs
+from src.pdf_report import build_spend_analysis_pdf
+from src.service import (
+    RECYCLE_RETENTION_DAYS,
+    default_engine_mode,
+    delete_claims_for_user,
+    export_claim_package,
+    ingest_uploaded_files,
+    is_public_mode,
+    list_recycle_bin_claims,
+    load_env_file,
+    purge_claims_for_user,
+    query_claims_and_analytics,
+    restore_claims_for_user,
+    sync_gmail_for_user,
+)
+
+load_env_file()
+
+FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/")
+OAUTH_REDIRECT_URI = (
+    os.getenv("OAUTH_REDIRECT_URI", "").strip()
+    or os.getenv("API_PUBLIC_URL", "http://localhost:8000").rstrip("/") + "/api/auth/callback"
+)
+SESSION_COOKIE_NAME = "claim_agent_sid"
+SESSION_IDLE_SECONDS = max(60, int(os.getenv("SESSION_IDLE_MINUTES", "60")) * 60)
+SESSION_TTL_SECONDS = max(SESSION_IDLE_SECONDS, int(os.getenv("SESSION_TTL_HOURS", "24")) * 3600)
+PKCE_TTL_SECONDS = 60 * 10  # 10 minutes
+MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB per file
+
+# Persistent opaque session & PKCE stores (survives uvicorn --reload restarts)
+import json
+from pathlib import Path
+
+_SESSION_FILE = Path(__file__).resolve().parent.parent / "data" / ".sessions.json"
+
+
+def _load_sessions() -> dict[str, dict[str, Any]]:
+    try:
+        if _SESSION_FILE.exists():
+            data = json.loads(_SESSION_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def _save_sessions() -> None:
+    try:
+        _SESSION_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _SESSION_FILE.write_text(json.dumps(_SESSIONS), encoding="utf-8")
+        try:
+            os.chmod(_SESSION_FILE, 0o600)
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
+_SESSIONS: dict[str, dict[str, Any]] = _load_sessions()
+_PKCE_CACHE: dict[str, tuple[float, str]] = {}
+
+
+def _is_https_env() -> bool:
+    return FRONTEND_URL.startswith("https://") or OAUTH_REDIRECT_URI.startswith("https://")
+
+
+def _cleanup_expired() -> None:
+    now = time.time()
+    changed = False
+    for state, (ts, _) in list(_PKCE_CACHE.items()):
+        if now - ts > PKCE_TTL_SECONDS:
+            _PKCE_CACHE.pop(state, None)
+    for sid, sess in list(_SESSIONS.items()):
+        created = sess.get("created_at", 0)
+        last_seen = sess.get("last_seen", created)
+        if (now - created > SESSION_TTL_SECONDS) or (now - last_seen > SESSION_IDLE_SECONDS):
+            _SESSIONS.pop(sid, None)
+            changed = True
+    if changed:
+        _save_sessions()
+
+
+def _allowed_origins() -> list[str]:
+    extra = [o.strip().rstrip("/") for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
+    origins = {FRONTEND_URL, "http://localhost:5173", "http://127.0.0.1:5173"}
+    origins.update(extra)
+    return sorted(origins)
+
+
+app = FastAPI(
+    title="Commute & Broadband Claim Agent API",
+    version="2.0.0",
+    docs_url="/api/docs",
+    openapi_url="/api/openapi.json",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_allowed_origins(),
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization"],
+)
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if _is_https_env():
+        response.headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
+    return response
+
+
+def _get_session(request: Request, touch: bool = True) -> dict[str, Any] | None:
+    _cleanup_expired()
+    sid = request.cookies.get(SESSION_COOKIE_NAME)
+    if not sid:
+        return None
+    sess = _SESSIONS.get(sid)
+    if not sess:
+        return None
+    if touch:
+        now = time.time()
+        if now - sess.get("last_seen", 0) > 60:
+            sess["last_seen"] = now
+            _save_sessions()
+    return sess
+
+
+def _require_user(request: Request) -> dict[str, Any]:
+    sess = _get_session(request)
+    if is_public_mode():
+        if not sess or not sess.get("token_store"):
+            raise HTTPException(status_code=401, detail="Authentication required. Please sign in with Google.")
+        return sess
+    # Local mode allows viewing/uploading even without Gmail connected
+    return sess or {"token_store": {}, "profile": None, "email": None}
+
+
+def _set_session_cookie(response: Response, sid: str) -> None:
+    secure = _is_https_env()
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=sid,
+        max_age=SESSION_TTL_SECONDS,
+        httponly=True,
+        secure=secure,
+        samesite="none" if secure else "lax",
+        path="/",
+    )
+
+
+def _clear_session_cookie(response: Response) -> None:
+    secure = _is_https_env()
+    response.delete_cookie(
+        key=SESSION_COOKIE_NAME,
+        httponly=True,
+        secure=secure,
+        samesite="none" if secure else "lax",
+        path="/",
+    )
+
+
+class SyncRequest(BaseModel):
+    start_date: date
+    end_date: date
+    category: str = Field(default="all", pattern="^(all|commute|broadband)$")
+    engine_mode: str | None = Field(default=None, pattern="^(rule|hybrid|ollama)$")
+
+
+class ExportRequest(BaseModel):
+    start_date: date
+    end_date: date
+    claim_ids: list[str] = Field(default_factory=list)
+
+
+class DeleteClaimsRequest(BaseModel):
+    claim_ids: list[str] = Field(default_factory=list, min_length=1)
+
+
+class PurgeClaimsRequest(BaseModel):
+    claim_ids: list[str] = Field(default_factory=list)
+
+
+@app.get("/")
+def root() -> dict[str, Any]:
+    return {
+        "service": "Commute & Broadband Claim Agent API",
+        "status": "ok",
+        "ui_url": FRONTEND_URL,
+        "health": "/api/health",
+        "docs": "/api/docs",
+    }
+
+
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "timestamp": current_local_datetime().isoformat(),
+        "public_mode": is_public_mode(),
+    }
+
+
+@app.get("/api/config")
+def get_config() -> dict[str, Any]:
+    cloud = check_cloud_llm_status()
+    ollama = check_ollama_status() if not is_public_mode() else {"available": False}
+    return {
+        "public_mode": is_public_mode(),
+        "oauth_configured": is_oauth_configured(),
+        "default_engine": default_engine_mode(),
+        "engines": {
+            "rule": True,
+            "hybrid": bool(cloud.get("configured")),
+            "ollama": bool(ollama.get("available")),
+        },
+        "llm_provider": cloud.get("provider"),
+    }
+
+
+@app.get("/api/auth/me")
+def auth_me(request: Request, response: Response) -> dict[str, Any]:
+    sess = _get_session(request, touch=True)
+    if not sess or not is_google_authenticated(token_store=sess.get("token_store")):
+        if request.cookies.get(SESSION_COOKIE_NAME):
+            _clear_session_cookie(response)
+        return {
+            "authenticated": False,
+            "public_mode": is_public_mode(),
+            "user": None,
+            "session_expires_in_sec": 0,
+            "idle_timeout_min": SESSION_IDLE_SECONDS // 60,
+        }
+    now = time.time()
+    created = sess.get("created_at", now)
+    last_seen = sess.get("last_seen", created)
+    idle_left = max(0, int(SESSION_IDLE_SECONDS - (now - last_seen)))
+    abs_left = max(0, int(SESSION_TTL_SECONDS - (now - created)))
+    return {
+        "authenticated": True,
+        "public_mode": is_public_mode(),
+        "user": sess.get("profile") or {"email": sess.get("email"), "name": sess.get("email")},
+        "session_expires_in_sec": min(idle_left, abs_left),
+        "idle_timeout_min": SESSION_IDLE_SECONDS // 60,
+    }
+
+
+@app.get("/api/auth/login")
+def auth_login() -> dict[str, str]:
+    if not is_oauth_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="Google OAuth is not configured on the server.",
+        )
+    pkce_store: dict[str, str] = {}
+    url = build_authorization_url(redirect_uri=OAUTH_REDIRECT_URI, pkce_store=pkce_store)
+    state = pkce_store.get("oauth_state", "")
+    verifier = pkce_store.get("oauth_code_verifier", "")
+    if state and verifier:
+        _PKCE_CACHE[state] = (time.time(), verifier)
+    return {"auth_url": url}
+
+
+@app.get("/api/auth/callback")
+def auth_callback(
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+):
+    _cleanup_expired()
+    if error:
+        safe_error = quote(error[:100], safe="")
+        return RedirectResponse(url=f"{FRONTEND_URL}/?auth_error={safe_error}")
+    if not code:
+        return RedirectResponse(url=f"{FRONTEND_URL}/?auth_error=missing_code")
+
+    if not state or state not in _PKCE_CACHE:
+        return RedirectResponse(url=f"{FRONTEND_URL}/?auth_error=invalid_state")
+
+    _, verifier = _PKCE_CACHE.pop(state)
+
+    token_store: dict[str, Any] = {}
+    ok, msg = exchange_code_for_token(
+        code_or_url=code,
+        redirect_uri=OAUTH_REDIRECT_URI,
+        token_store=token_store,
+        code_verifier=verifier,
+    )
+    if not ok:
+        return RedirectResponse(url=f"{FRONTEND_URL}/?auth_error=token_exchange_failed")
+
+    if not has_gmail_readonly_scope(token_store=token_store):
+        try:
+            revoke_oauth_access(token_store=token_store)
+        except Exception:
+            pass
+        return RedirectResponse(url=f"{FRONTEND_URL}/?auth_error=gmail_scope_required")
+
+    profile = get_google_user_profile(token_store=token_store) or {}
+    sid = secrets.token_urlsafe(32)
+    now = time.time()
+    _SESSIONS[sid] = {
+        "created_at": now,
+        "last_seen": now,
+        "token_store": token_store,
+        "profile": profile,
+        "email": profile.get("email"),
+    }
+    _save_sessions()
+
+    resp = RedirectResponse(url=f"{FRONTEND_URL}/")
+    _set_session_cookie(resp, sid)
+    return resp
+
+
+@app.post("/api/auth/logout")
+def auth_logout(request: Request, response: Response) -> dict[str, Any]:
+    sid = request.cookies.get(SESSION_COOKIE_NAME)
+    if sid and sid in _SESSIONS:
+        sess = _SESSIONS.pop(sid)
+        _save_sessions()
+        try:
+            revoke_oauth_access(token_store=sess.get("token_store"))
+        except Exception:
+            pass
+    _clear_session_cookie(response)
+    return {"ok": True}
+
+
+@app.get("/api/claims")
+def list_claims(
+    start_date: date | None = Query(default=None),
+    end_date: date | None = Query(default=None),
+    category: str = Query(default="all"),
+    provider: str = Query(default="all"),
+    pickup: str = Query(default=""),
+    drop: str = Query(default=""),
+    schedule_mode: str = Query(default="all"),
+    direction: str = Query(default="all"),
+    search: str = Query(default=""),
+    sess: dict[str, Any] = Depends(_require_user),
+) -> dict[str, Any]:
+    today = current_local_datetime().date()
+    eff_start = start_date or (today - timedelta(days=365))
+    eff_end = end_date or today
+    return query_claims_and_analytics(
+        user_email=sess.get("email"),
+        start_date=eff_start,
+        end_date=eff_end,
+        category=category,
+        provider=provider,
+        pickup_query=pickup,
+        drop_query=drop,
+        schedule_mode=schedule_mode,
+        direction=direction,
+        search=search,
+    )
+
+
+@app.post("/api/sync")
+def sync_gmail(
+    payload: SyncRequest,
+    sess: dict[str, Any] = Depends(_require_user),
+) -> dict[str, Any]:
+    token_store = sess.get("token_store") or {}
+    if not is_google_authenticated(token_store=token_store):
+        raise HTTPException(status_code=401, detail="Connect your Google account before syncing Gmail.")
+    if payload.start_date > payload.end_date:
+        raise HTTPException(status_code=400, detail="start_date must be before or equal to end_date.")
+    try:
+        return sync_gmail_for_user(
+            user_email=sess.get("email"),
+            token_store=token_store,
+            start_date=payload.start_date,
+            end_date=payload.end_date,
+            category_filter=payload.category,
+            engine_mode=payload.engine_mode,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    except Exception as exc:
+        detail = (
+            "Gmail sync failed. Please try again later."
+            if is_public_mode()
+            else f"Gmail sync failed: {exc}"
+        )
+        raise HTTPException(status_code=500, detail=detail) from exc
+
+
+@app.post("/api/upload")
+async def upload_receipts(
+    files: list[UploadFile] = File(...),
+    engine_mode: str | None = Query(default=None),
+    sess: dict[str, Any] = Depends(_require_user),
+) -> dict[str, Any]:
+    if is_public_mode():
+        raise HTTPException(status_code=403, detail="Direct file upload is disabled in public mode.")
+    read_files: list[tuple[str, bytes]] = []
+    for f in files:
+        content = await f.read()
+        if len(content) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail=f"{f.filename} exceeds the 15 MB limit.")
+        safe_name = f.filename or "receipt.pdf"
+        if safe_name.lower().endswith(".pdf") and not content.lstrip()[:5].startswith(b"%PDF-"):
+            raise HTTPException(status_code=400, detail=f"{safe_name} is not a valid PDF file.")
+        read_files.append((safe_name, content))
+    return ingest_uploaded_files(
+        user_email=sess.get("email"),
+        files=read_files,
+        engine_mode=engine_mode,
+    )
+
+
+@app.post("/api/claims/delete")
+def delete_claims(
+    payload: DeleteClaimsRequest,
+    sess: dict[str, Any] = Depends(_require_user),
+) -> dict[str, Any]:
+    deleted = delete_claims_for_user(
+        user_email=sess.get("email"),
+        claim_ids=payload.claim_ids,
+    )
+    return {"deleted": deleted, "retention_days": RECYCLE_RETENTION_DAYS}
+
+
+@app.get("/api/claims/trash")
+def get_trash(
+    sess: dict[str, Any] = Depends(_require_user),
+) -> dict[str, Any]:
+    items = list_recycle_bin_claims(user_email=sess.get("email"))
+    return {"items": items, "retention_days": RECYCLE_RETENTION_DAYS}
+
+
+@app.post("/api/claims/restore")
+def restore_claims(
+    payload: DeleteClaimsRequest,
+    sess: dict[str, Any] = Depends(_require_user),
+) -> dict[str, Any]:
+    restored = restore_claims_for_user(
+        user_email=sess.get("email"),
+        claim_ids=payload.claim_ids,
+    )
+    return {"restored": restored}
+
+
+@app.post("/api/claims/purge")
+def purge_claims(
+    payload: PurgeClaimsRequest,
+    sess: dict[str, Any] = Depends(_require_user),
+) -> dict[str, Any]:
+    purged = purge_claims_for_user(
+        user_email=sess.get("email"),
+        claim_ids=payload.claim_ids or None,
+    )
+    return {"purged": purged}
+
+
+@app.post("/api/export/{fmt}")
+def export_claims(
+    fmt: str,
+    payload: ExportRequest,
+    sess: dict[str, Any] = Depends(_require_user),
+):
+    if fmt not in ("zip", "xlsx", "csv", "pdf"):
+        raise HTTPException(status_code=400, detail="Unsupported format. Use zip, xlsx, csv, or pdf.")
+    slug = f"{payload.start_date.isoformat()}_to_{payload.end_date.isoformat()}"
+    if fmt == "pdf":
+        analytics = query_claims_and_analytics(
+            user_email=sess.get("email"),
+            start_date=payload.start_date,
+            end_date=payload.end_date,
+        )
+        if payload.claim_ids:
+            wanted = set(payload.claim_ids)
+            analytics = {
+                **analytics,
+                "claims": [c for c in analytics["claims"] if c.get("id") in wanted],
+            }
+        profile = sess.get("profile") or {}
+        pdf_bytes = build_spend_analysis_pdf(
+            analytics=analytics,
+            start_date=payload.start_date,
+            end_date=payload.end_date,
+            user_email=sess.get("email"),
+            user_name=profile.get("name"),
+        )
+        return StreamingResponse(
+            iter([pdf_bytes]),
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="ClaimPulse_Spend_Analysis_{slug}.pdf"'},
+        )
+    zip_bytes, xlsx_bytes, csv_bytes, _ = export_claim_package(
+        user_email=sess.get("email"),
+        claim_ids=payload.claim_ids or None,
+        start_date=payload.start_date,
+        end_date=payload.end_date,
+    )
+    if fmt == "zip":
+        return StreamingResponse(
+            iter([zip_bytes]),
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="Claim_Package_{slug}.zip"'},
+        )
+    if fmt == "xlsx":
+        return StreamingResponse(
+            iter([xlsx_bytes]),
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="Reimbursement_Claim_{slug}.xlsx"'},
+        )
+    return StreamingResponse(
+        iter([csv_bytes]),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="Reimbursement_Claim_{slug}.csv"'},
+    )
+
+
+@app.get("/api/runs")
+def recent_runs(sess: dict[str, Any] = Depends(_require_user)) -> dict[str, Any]:
+    if is_public_mode():
+        raise HTTPException(status_code=403, detail="Audit logs are hidden in public mode.")
+    return {"runs": get_recent_lifecycle_runs(limit=25)}

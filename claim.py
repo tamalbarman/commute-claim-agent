@@ -24,10 +24,11 @@ def run_command(args: list[str]) -> int:
 
 def launch_web() -> int:
     python_bin = sys.executable
-    print("\n🌐 Starting Web Assistant on http://localhost:8501 ...")
+    print("\nStarting FastAPI backend on http://localhost:8000 ...")
+    print("Run `cd frontend && npm run dev` in a second terminal for the React UI (http://localhost:5173).")
     print("Press Ctrl+C to stop.\n")
     return subprocess.call(
-        [python_bin, "-m", "streamlit", "run", "src/dashboard.py"],
+        [python_bin, "-m", "uvicorn", "src.api:app", "--reload", "--port", "8000"],
         cwd=str(PROJECT_ROOT),
     )
 

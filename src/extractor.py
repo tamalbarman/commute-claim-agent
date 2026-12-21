@@ -524,7 +524,7 @@ def _extract_route_locations(doc_text: str) -> tuple[str | None, str | None]:
             pickup = pickup or timed_locs[0]
             drop = drop or timed_locs[-1]
 
-    # Fallback 3: Multi-comma address lines (e.g. Rapido receipts)
+    # Fallback 3: Multi-comma address lines (e.g. Rapido receipts) with wrapped-line merging
     if not pickup or not drop:
         lines = [ln.strip() for ln in doc_text.splitlines() if ln.strip()]
         skip_words = (
@@ -532,16 +532,42 @@ def _extract_route_locations(doc_text: str) -> tuple[str | None, str | None]:
             "passenger", "issued", "selected price", "estimate", "gst",
             "tax", "disclaimer", "http", "support", "note:",
         )
-        addr_lines: list[str] = []
+        cont_start_re = re.compile(
+            r"^(?:twp\b|township\b|kolkata\b|west\s*bengal\b|bengal\b|india\b|\d{6}\b|[a-z])",
+            re.I,
+        )
+        incomplete_end_re = re.compile(
+            r"(?:,|east\s+kolkata|kolkata,\s*west|\bwest|\broad|\brd|\bsector|\bphase)$",
+            re.I,
+        )
+        merged_addrs: list[str] = []
         for ln in lines:
             low = ln.lower()
-            if ln.count(",") >= 2 and 12 <= len(ln) <= 180 and not any(w in low for w in skip_words):
-                cleaned = _clean_location(ln)
-                if cleaned:
-                    addr_lines.append(cleaned)
+            if any(w in low for w in skip_words):
+                continue
+            is_continuation = bool(
+                merged_addrs
+                and (cont_start_re.match(ln) or incomplete_end_re.search(merged_addrs[-1]))
+                and len(merged_addrs[-1]) + len(ln) < 240
+                and not re.match(r"^\d{1,2}:\d{2}\s*(?:AM|PM)$", ln, re.I)
+            )
+            if is_continuation and (
+                ln.count(",") >= 1 or re.search(r"\b(?:india|\d{6}|bengal)\b", low)
+            ):
+                merged_addrs[-1] = f"{merged_addrs[-1].rstrip(' ,')}, {ln.lstrip(' ,')}"
+                continue
+            if ln.count(",") >= 2 and 12 <= len(ln) <= 180:
+                merged_addrs.append(ln)
+
+        addr_lines = [c for a in merged_addrs if (c := _clean_location(a))]
         if len(addr_lines) >= 2:
-            pickup = pickup or addr_lines[0]
-            drop = drop or addr_lines[1]
+            # Rapido invoice PDFs list the Drop/Destination address BEFORE the Pickup address.
+            if "rapido" in doc_text.lower():
+                pickup = pickup or addr_lines[1]
+                drop = drop or addr_lines[0]
+            else:
+                pickup = pickup or addr_lines[0]
+                drop = drop or addr_lines[1]
 
     return pickup, drop
 

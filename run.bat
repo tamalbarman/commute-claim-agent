@@ -180,6 +180,6 @@ echo.
 start "" cmd /c "timeout /t 2 /nobreak >nul & start http://localhost:8501"
 
 :: Start Streamlit
-streamlit run src/dashboard.py --server.headless false
+uvicorn src.api:app --reload --port 8000
 
 pause

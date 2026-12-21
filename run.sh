@@ -158,4 +158,4 @@ echo ""
 ) &
 
 # Run Streamlit
-streamlit run src/dashboard.py --server.headless false
+uvicorn src.api:app --reload --port 8000

@@ -31,12 +31,14 @@ data/*.db-shm
 data/*.sqlite
 data/*.sqlite3
 data/users/
+data/.sessions.json
 claims/
 logs/
 *.log
 
-# Streamlit
-.streamlit/
+# Frontend (React / Vite)
+frontend/node_modules/
+frontend/dist/
 
 # OS & editor files
 .DS_Store

@@ -1,0 +1,223 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* 4-Season Eye-Friendly Theme Tokens */
+:root,
+[data-season='winter'] {
+  --canvas: #eef3f8;
+  --canvas-dark: #0a0f18;
+  --surface: #ffffff;
+  --surface-dark: #111827;
+  --surface-muted: #e6edf5;
+  --accent: #2563eb;
+  --accent-soft: #e0edff;
+  --accent-2: #0ea5e9;
+  --ring: rgba(37, 99, 235, 0.22);
+}
+
+[data-season='spring'] {
+  --canvas: #eff6f2;
+  --canvas-dark: #091310;
+  --surface: #ffffff;
+  --surface-dark: #101e19;
+  --surface-muted: #e4efe9;
+  --accent: #059669;
+  --accent-soft: #dcfce7;
+  --accent-2: #14b8a6;
+  --ring: rgba(5, 150, 105, 0.22);
+}
+
+[data-season='summer'] {
+  --canvas: #f7f4ee;
+  --canvas-dark: #12100a;
+  --surface: #ffffff;
+  --surface-dark: #1b1811;
+  --surface-muted: #efeade;
+  --accent: #d97706;
+  --accent-soft: #fef3c7;
+  --accent-2: #0d9488;
+  --ring: rgba(217, 119, 6, 0.22);
+}
+
+[data-season='autumn'] {
+  --canvas: #f6f1ed;
+  --canvas-dark: #140d0a;
+  --surface: #ffffff;
+  --surface-dark: #1f1612;
+  --surface-muted: #ede5de;
+  --accent: #c2410c;
+  --accent-soft: #ffedd5;
+  --accent-2: #e11d48;
+  --ring: rgba(194, 65, 12, 0.22);
+}
+
+@layer base {
+  html {
+    font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    letter-spacing: -0.011em;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif;
+    letter-spacing: -0.03em;
+  }
+
+  body {
+    background-color: var(--canvas);
+    color: #0f172a;
+    transition: background-color 0.35s ease, color 0.25s ease;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  .dark body {
+    background-color: var(--canvas-dark);
+    color: #f1f5f9;
+  }
+
+  code, .font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.season-canvas {
+  background-color: var(--canvas);
+  background-image:
+    radial-gradient(90% 55% at 8% 0%, var(--accent-soft) 0%, transparent 55%),
+    radial-gradient(70% 50% at 95% 15%, var(--accent-soft) 0%, transparent 50%);
+}
+
+.dark .season-canvas {
+  background-color: var(--canvas-dark);
+  background-image:
+    radial-gradient(85% 50% at 12% 0%, color-mix(in srgb, var(--accent) 22%, transparent) 0%, transparent 60%),
+    radial-gradient(70% 45% at 92% 10%, color-mix(in srgb, var(--accent-2) 16%, transparent) 0%, transparent 55%);
+}
+
+.season-accent-bg {
+  background-color: var(--accent);
+}
+
+.season-accent-text {
+  color: var(--accent);
+}
+
+.season-soft-bg {
+  background-color: var(--accent-soft);
+}
+
+/* Crisp elevated Apple / Stripe-inspired card with specular top edge */
+.fintech-card {
+  background-color: var(--surface);
+  @apply rounded-[22px] border border-slate-900/[0.06] dark:border-white/[0.08];
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 10px 30px -18px rgba(15, 23, 42, 0.11);
+  transition: border-color 0.22s ease, box-shadow 0.22s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.35s ease;
+}
+
+.dark .fintech-card {
+  background-color: var(--surface-dark);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 1px 2px rgba(0, 0, 0, 0.35),
+    0 14px 36px -20px rgba(0, 0, 0, 0.65);
+}
+
+.fintech-card-interactive:hover {
+  @apply border-slate-900/[0.11] dark:border-white/[0.14];
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 4px 10px -2px rgba(15, 23, 42, 0.05),
+    0 18px 38px -18px rgba(15, 23, 42, 0.16);
+}
+
+.dark .fintech-card-interactive:hover {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    0 6px 14px -4px rgba(0, 0, 0, 0.45),
+    0 20px 42px -20px rgba(0, 0, 0, 0.75);
+}
+
+.fintech-pill-btn {
+  @apply inline-flex items-center justify-center gap-2 rounded-full px-4 py-2.5 text-[13px] font-semibold transition active:scale-[0.97] disabled:opacity-45 disabled:pointer-events-none;
+}
+
+.fintech-pill-primary {
+  @apply fintech-pill-btn text-white hover:brightness-110 shadow-sm;
+  background-color: var(--accent);
+}
+
+.fintech-pill-secondary {
+  @apply fintech-pill-btn text-slate-900 hover:brightness-95 dark:bg-white/[0.09] dark:text-white dark:hover:bg-white/[0.14];
+  background-color: var(--surface-muted);
+}
+
+.hero-mesh {
+  background:
+    radial-gradient(120% 100% at 100% 0%, rgba(99, 102, 241, 0.28) 0%, rgba(99, 102, 241, 0) 55%),
+    radial-gradient(80% 90% at 0% 100%, rgba(16, 185, 129, 0.20) 0%, rgba(16, 185, 129, 0) 60%),
+    linear-gradient(145deg, #0d1117 0%, #151b28 55%, #0b0f18 100%);
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  @apply rounded-full bg-slate-300/80 dark:bg-slate-700/70;
+}
+
+@keyframes saas-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-up {
+  animation: saas-fade-up 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes winter-float {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-6px); }
+}
+
+.animate-float {
+  animation: winter-float 6s ease-in-out infinite;
+}
+
+@keyframes bar-wave {
+  0% { transform: scaleY(0.18); opacity: 0.4; }
+  18% { transform: scaleY(1); opacity: 1; }
+  55% { transform: scaleY(0.76); opacity: 0.92; }
+  80% { transform: scaleY(1.04); opacity: 1; }
+  100% { transform: scaleY(0.88); opacity: 0.96; }
+}
+
+.animate-bar-wave {
+  transform-origin: bottom;
+  animation: bar-wave 4.2s ease-in-out infinite alternate;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-bar-wave,
+  .animate-float {
+    animation: none !important;
+  }
+}

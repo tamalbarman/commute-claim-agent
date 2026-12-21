@@ -9,7 +9,7 @@ services:
     volumes:
       - user_data:/app/data
     expose:
-      - "8501"
+      - "8000"
 
   caddy:
     image: caddy:2-alpine

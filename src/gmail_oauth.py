@@ -213,6 +213,15 @@ def is_authenticated(token_store: dict | None = None) -> bool:
     return get_valid_access_token(token_store=token_store) is not None
 
 
+def has_gmail_readonly_scope(token_store: dict | None = None) -> bool:
+    """Returns False when the stored OAuth token explicitly omits gmail.readonly."""
+    data = get_token_data(token_store=token_store)
+    if not data or "scope" not in data:
+        return True
+    scopes = set(str(data.get("scope") or "").split())
+    return "https://www.googleapis.com/auth/gmail.readonly" in scopes
+
+
 def get_token_data(token_store: dict | None = None) -> dict | None:
     """Reads stored token from session token_store (if provided) or token.json."""
     if token_store is not None:
@@ -972,9 +981,9 @@ def fetch_gmail_oauth_pdfs(
 
             if "insufficient" in err_detail.lower() or "scope" in err_detail.lower():
                 msg = (
-                    "Gmail read-only permission was not granted on the Google consent screen.\n\n"
-                    "Please click **Log out**, click **Sign in with Google** again, and make sure you **check the box** "
-                    "to allow viewing your email messages."
+                    "Gmail read-only permission was not granted on the Google consent screen. "
+                    "Please go to Settings -> Disconnect Account, click Sign in with Google again, "
+                    "and check the box to allow viewing your email messages."
                 )
             else:
                 enable_url = (
