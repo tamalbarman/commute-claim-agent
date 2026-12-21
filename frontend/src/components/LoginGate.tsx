@@ -172,15 +172,6 @@ export function LoginGate({ onSignIn, loading, oauthConfigured, error, onContinu
               Privacy
             </a>
           </nav>
-
-          <button
-            type="button"
-            onClick={onSignIn}
-            disabled={loading || !oauthConfigured}
-            className="rounded-full bg-[#0d1117] dark:bg-white text-white dark:text-[#0d1117] px-4 py-2 text-xs font-semibold hover:opacity-90 active:scale-[0.98] transition disabled:opacity-40"
-          >
-            {loading ? 'Connecting…' : 'Sign in'}
-          </button>
         </div>
       </header>
 

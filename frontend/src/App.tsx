@@ -750,10 +750,11 @@ export default function App() {
             <button
               type="button"
               onClick={() => setSyncOpen(true)}
-              className="hidden lg:inline-flex fintech-pill-primary !py-1.5 !px-3.5 !text-xs whitespace-nowrap"
+              className="inline-flex fintech-pill-primary !py-1.5 !px-3 lg:!px-3.5 !text-xs whitespace-nowrap"
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              <span>Sync Gmail</span>
+              <span className="lg:hidden">Sync</span>
+              <span className="hidden lg:inline">Sync Gmail</span>
             </button>
 
             {auth?.authenticated ? (
