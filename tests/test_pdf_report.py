@@ -8,7 +8,7 @@ from datetime import date
 
 from pypdf import PdfReader
 
-from src.pdf_report import build_spend_analysis_pdf
+from src.pdf_report import BRAND_ICON_PATH, build_spend_analysis_pdf
 
 
 class TestPdfReport(unittest.TestCase):
@@ -89,6 +89,8 @@ class TestPdfReport(unittest.TestCase):
         reader = PdfReader(io.BytesIO(pdf_bytes))
         self.assertGreaterEqual(len(reader.pages), 1)
         text = "\n".join(page.extract_text() or "" for page in reader.pages)
+        self.assertTrue(BRAND_ICON_PATH.exists())
+        self.assertGreaterEqual(len(reader.pages[0].images), 1)
         self.assertIn("ClaimPulse", text)
         self.assertIn("Spend Analysis Statement", text)
         self.assertIn("Uber", text)

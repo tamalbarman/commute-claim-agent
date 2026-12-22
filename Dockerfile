@@ -13,6 +13,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY src/ ./src/
+COPY frontend/public/icon.png ./frontend/public/icon.png
 
 RUN mkdir -p /app/data && chown -R appuser:appuser /app
 
