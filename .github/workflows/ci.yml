@@ -38,7 +38,10 @@ jobs:
           python -c "from src.api import app; paths = {r.path for r in app.routes}; assert '/api/health' in paths and '/api/auth/login' in paths"
 
       - name: Scan dependencies for known CVEs (pip-audit)
-        run: pip-audit -r requirements.txt
+        # TODO: Remove --ignore-vuln once Pillow >=13.1.0 is available on PyPI.
+        # CVE-2026-137940 affects ImageMath DIV_I/MOD_I on untrusted TIFFs; ClaimPulse
+        # only uses Pillow transitively via ReportLab to embed trusted icon.png.
+        run: pip-audit -r requirements.txt --ignore-vuln CVE-2026-137940
 
   frontend-build:
     runs-on: ubuntu-latest
