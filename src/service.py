@@ -155,6 +155,42 @@ def get_workspace_paths(user_email: str | None = None) -> dict[str, Path]:
     }
 
 
+def delete_user_workspace(user_email: str | None = None) -> bool:
+    """Permanently deletes an isolated user workspace (DB, cached PDFs, uploads).
+
+    Strictly guards that the deleted directory is a direct child of USERS_ROOT
+    when deleting per-user workspaces in public mode.
+    """
+    import shutil
+
+    if is_public_mode() or user_email:
+        slug = (
+            hashlib.sha256(user_email.strip().lower().encode("utf-8")).hexdigest()[:16]
+            if user_email
+            else "anonymous"
+        )
+        target = (USERS_ROOT / slug).resolve()
+        users_root_resolved = USERS_ROOT.resolve()
+        if target.parent != users_root_resolved or not target.exists():
+            return False
+        shutil.rmtree(target, ignore_errors=False)
+        return True
+
+    # Local mode: clear ledger & downloaded claims without removing project root
+    removed = False
+    for path in (PROJECT_ROOT / "data" / "claims.db",):
+        if path.exists():
+            path.unlink()
+            removed = True
+    for folder in (PROJECT_ROOT / "claims", PROJECT_ROOT / "data" / "uploads"):
+        if folder.exists():
+            shutil.rmtree(folder, ignore_errors=False)
+            folder.mkdir(parents=True, exist_ok=True)
+            tighten_permissions(folder, is_dir=True)
+            removed = True
+    return removed
+
+
 def default_engine_mode() -> str:
     """Selects the best available extraction engine based on configured credentials."""
     cloud = check_cloud_llm_status()
@@ -223,6 +259,7 @@ def _save_parsed_items(
     workspace: dict[str, Path],
     engine_mode: str,
     batch_name: str,
+    require_known_provider: bool = False,
 ) -> dict[str, Any]:
     db_path = workspace["db_path"]
     cached_by_hash = {
@@ -233,6 +270,7 @@ def _save_parsed_items(
 
     parsed_items: list[dict[str, Any]] = []
     skipped_cached = 0
+    skipped_unrecognized = 0
     failed_files: list[str] = []
 
     for filename, stream, f_hash in docs_to_parse:
@@ -242,6 +280,10 @@ def _save_parsed_items(
         try:
             doc = extract_from_pdf_stream(stream, filename=filename, engine_mode=engine_mode)
             if doc and float(doc.amount_inr or 0.0) > 0:
+                provider_name = (doc.provider or "").strip()
+                if require_known_provider and provider_name.lower() in ("", "other", "unknown"):
+                    skipped_unrecognized += 1
+                    continue
                 parsed_items.append(_doc_to_item(doc, source_file=filename, f_hash=f_hash))
             else:
                 failed_files.append(filename)
@@ -257,6 +299,7 @@ def _save_parsed_items(
         "parsed": len(parsed_items),
         "saved": saved_count,
         "skipped_cached": skipped_cached,
+        "skipped_unrecognized": skipped_unrecognized,
         "failed": failed_files,
         "engine_mode": engine_mode,
     }
@@ -291,6 +334,7 @@ def sync_gmail_for_user(
             workspace=workspace,
             engine_mode=mode,
             batch_name=f"gmail_{start_date.isoformat()}_{end_date.isoformat()}",
+            require_known_provider=True,
         )
         result["duration_sec"] = round(time.perf_counter() - started, 2)
         end_lifecycle_run(run_ctx, status="success", details=result)

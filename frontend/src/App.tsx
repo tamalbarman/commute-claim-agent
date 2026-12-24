@@ -49,6 +49,7 @@ import {
 import { api } from './api';
 import { BrandLogo } from './components/BrandLogo';
 import { CommandPalette } from './components/CommandPalette';
+import { LegalModal, type LegalTab } from './components/LegalModal';
 import { LoginGate } from './components/LoginGate';
 import { ReceiptDrawer } from './components/ReceiptDrawer';
 import { SeasonAmbient } from './components/SeasonAmbient';
@@ -133,6 +134,8 @@ export default function App() {
   const [cmdOpen, setCmdOpen] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
   const [activeClaim, setActiveClaim] = useState<ClaimRow | null>(null);
+  const [legalTab, setLegalTab] = useState<LegalTab | null>(null);
+  const [deletingAccount, setDeletingAccount] = useState(false);
   const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
   const [retentionDays, setRetentionDays] = useState(30);
   const [exportBusy, setExportBusy] = useState<string | null>(null);
@@ -346,6 +349,22 @@ export default function App() {
     redirectToLanding();
   };
 
+  const handleDeleteAccount = async () => {
+    const confirmed = window.confirm(
+      'Permanently delete all your stored receipts, claim history, and revoke Google access? This cannot be undone.'
+    );
+    if (!confirmed) return;
+    setDeletingAccount(true);
+    try {
+      await api.deleteAccount();
+      redirectToLanding('Your account data has been deleted and Google access revoked.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Account deletion failed');
+    } finally {
+      setDeletingAccount(false);
+    }
+  };
+
   const handleSync = async (payload: {
     start_date: string;
     end_date: string;
@@ -353,7 +372,13 @@ export default function App() {
     engine_mode: string;
   }): Promise<SyncResult> => {
     const res = await api.syncGmail(payload);
-    await fetchClaims();
+    const datesChanged = payload.start_date !== startDate || payload.end_date !== endDate;
+    if (datesChanged) {
+      setStartDate(payload.start_date);
+      setEndDate(payload.end_date);
+    } else {
+      await fetchClaims();
+    }
     showToast(`Synced Gmail · ${res.saved} new claim(s)`);
     return res;
   };
@@ -1142,6 +1167,53 @@ export default function App() {
                     </div>
                   ))}
                 </div>
+                <div className="pt-3 border-t border-black/[0.05] dark:border-white/[0.06] flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-3 text-slate-500 dark:text-slate-400">
+                    <button
+                      type="button"
+                      onClick={() => setLegalTab('privacy')}
+                      className="font-semibold hover:text-emerald-600 dark:hover:text-emerald-400 transition"
+                    >
+                      Privacy Policy
+                    </button>
+                    <span>·</span>
+                    <button
+                      type="button"
+                      onClick={() => setLegalTab('terms')}
+                      className="font-semibold hover:text-emerald-600 dark:hover:text-emerald-400 transition"
+                    >
+                      Terms of Service
+                    </button>
+                    <span>·</span>
+                    <a
+                      href="https://myaccount.google.com/permissions"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-semibold hover:text-emerald-600 dark:hover:text-emerald-400 transition"
+                    >
+                      Google Permissions ↗
+                    </a>
+                    {(config?.version || config?.git_sha) && (
+                      <>
+                        <span>·</span>
+                        <span className="font-mono text-[11px] text-slate-400">
+                          v{config.version || '2.0.0'}
+                          {config.git_sha ? ` (${config.git_sha})` : ''}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  {auth?.authenticated && (
+                    <button
+                      type="button"
+                      onClick={handleDeleteAccount}
+                      disabled={deletingAccount}
+                      className="rounded-full border border-rose-200 bg-rose-50 px-3.5 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-100 disabled:opacity-50 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-400 transition"
+                    >
+                      {deletingAccount ? 'Deleting…' : 'Delete Account & Data'}
+                    </button>
+                  )}
+                </div>
               </div>
             </section>
           )}
@@ -1185,25 +1257,44 @@ export default function App() {
                         : ''}
                     </p>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-                    <button
-                      type="button"
-                      onClick={() => handleExport('pdf')}
-                      disabled={!claims.length || exportBusy !== null}
-                      className="inline-flex items-center justify-center gap-2 rounded-full bg-emerald-500 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-400 active:scale-[0.97] transition disabled:opacity-40"
-                    >
-                      <FileText className="h-3.5 w-3.5" />
-                      {exportBusy === 'pdf' ? 'Generating…' : 'PDF Report'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleExport('zip')}
-                      disabled={!claims.length || exportBusy !== null}
-                      className="inline-flex items-center justify-center gap-2 rounded-full bg-white px-4 py-2.5 text-xs font-bold text-[#0d1117] shadow-sm hover:bg-slate-100 active:scale-[0.97] transition disabled:opacity-40"
-                    >
-                      <FileArchive className="h-3.5 w-3.5" />
-                      {exportBusy === 'zip' ? 'Building…' : 'Export Period ZIP'}
-                    </button>
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2 self-start sm:self-auto w-full sm:w-auto">
+                    <div className="grid grid-cols-2 sm:flex sm:items-center gap-1.5 rounded-2xl sm:rounded-full bg-white/[0.08] border border-white/10 p-1">
+                      <input
+                        type="date"
+                        aria-label="Insights start date"
+                        value={startDate}
+                        onChange={(e) => setStartDate(e.target.value)}
+                        className="min-w-0 rounded-xl sm:rounded-full bg-transparent px-2.5 py-1.5 text-[11px] font-medium text-white [color-scheme:dark] focus:outline-none"
+                      />
+                      <span className="hidden sm:inline text-slate-400 text-[11px]">–</span>
+                      <input
+                        type="date"
+                        aria-label="Insights end date"
+                        value={endDate}
+                        onChange={(e) => setEndDate(e.target.value)}
+                        className="min-w-0 rounded-xl sm:rounded-full bg-transparent px-2.5 py-1.5 text-[11px] font-medium text-white [color-scheme:dark] focus:outline-none"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleExport('pdf')}
+                        disabled={!claims.length || exportBusy !== null}
+                        className="inline-flex items-center justify-center gap-2 rounded-full bg-emerald-500 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-400 active:scale-[0.97] transition disabled:opacity-40"
+                      >
+                        <FileText className="h-3.5 w-3.5" />
+                        {exportBusy === 'pdf' ? 'Generating…' : 'PDF Report'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleExport('zip')}
+                        disabled={!claims.length || exportBusy !== null}
+                        className="inline-flex items-center justify-center gap-2 rounded-full bg-white px-4 py-2.5 text-xs font-bold text-[#0d1117] shadow-sm hover:bg-slate-100 active:scale-[0.97] transition disabled:opacity-40"
+                      >
+                        <FileArchive className="h-3.5 w-3.5" />
+                        {exportBusy === 'zip' ? 'Building…' : 'Export Period ZIP'}
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -2513,6 +2604,7 @@ export default function App() {
         onToggleTheme={() => setDark((d) => !d)}
         dark={dark}
       />
+      <LegalModal tab={legalTab} onChangeTab={setLegalTab} onClose={() => setLegalTab(null)} />
     </div>
   );
 }

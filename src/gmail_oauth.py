@@ -946,7 +946,7 @@ def fetch_gmail_oauth_pdfs(
     if category_filter == "commute":
         selected_keywords = COMMUTE_KEYWORDS
     elif category_filter == "broadband":
-        selected_keywords = broadband_keywords + ("invoice", "receipt", "bill", "statement")
+        selected_keywords = broadband_keywords
     else:
         selected_keywords = tuple(dict.fromkeys(COMMUTE_KEYWORDS + broadband_keywords))
     query_parts = " OR ".join(f'"{k}"' for k in selected_keywords)

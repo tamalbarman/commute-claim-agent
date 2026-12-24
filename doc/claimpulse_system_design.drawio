@@ -1,0 +1,168 @@
+<mxfile host="app.diagrams.net" modified="2026-12-24T06:47:00.000Z" agent="ClaimPulse" version="24.0.0" type="device">
+  <diagram id="claimpulse-v2-arch" name="ClaimPulse v2 System Design">
+    <mxGraphModel dx="1420" dy="880" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1600" pageHeight="1000" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <!-- Title Banner -->
+        <mxCell id="title" value="ClaimPulse v2 — System Design &amp; Architecture&#xa;FastAPI + React 18 + Gmail OAuth 2.0 PKCE + SQLite + ReportLab PDF (Docker / Render)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#0D1117;strokeColor=#059669;strokeWidth=2;fontColor=#FFFFFF;fontSize=16;fontStyle=1;align=left;spacingLeft=20;" vertex="1" parent="1">
+          <mxGeometry x="40" y="30" width="1520" height="70" as="geometry" />
+        </mxCell>
+
+        <!-- Client Layer Container -->
+        <mxCell id="grp_client" value="1. Client Layer (Browser / Vercel SPA)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F0F9FF;strokeColor=#0284C7;strokeWidth=1.5;verticalAlign=top;fontStyle=1;fontSize=13;fontColor=#0369A1;spacingTop=8;" vertex="1" parent="1">
+          <mxGeometry x="40" y="130" width="300" height="520" as="geometry" />
+        </mxCell>
+
+        <mxCell id="ui_login" value="LoginGate &amp; Landing&#xa;OAuth Sign-In · Trust Info" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#0284C7;fontSize=11;fontStyle=1;" vertex="1" parent="grp_client">
+          <mxGeometry x="25" y="50" width="250" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="ui_dash" value="Dashboard &amp; Insights&#xa;KPIs · Charts · Date Range · Filters" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#0284C7;fontSize=11;fontStyle=1;" vertex="1" parent="grp_client">
+          <mxGeometry x="25" y="130" width="250" height="65" as="geometry" />
+        </mxCell>
+        <mxCell id="ui_sync" value="SyncModal&#xa;Date Window · Category&#xa;(Skipped / Ignored Stats)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#0284C7;fontSize=11;fontStyle=1;" vertex="1" parent="grp_client">
+          <mxGeometry x="25" y="215" width="250" height="65" as="geometry" />
+        </mxCell>
+        <mxCell id="ui_drawer" value="ReceiptDrawer &amp; Claims&#xa;GST Split · Route · Up/Down · Trash" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#0284C7;fontSize=11;fontStyle=1;" vertex="1" parent="grp_client">
+          <mxGeometry x="25" y="300" width="250" height="65" as="geometry" />
+        </mxCell>
+        <mxCell id="ui_legal" value="Settings &amp; LegalModal&#xa;Privacy Policy · Terms · Theme&#xa;Delete Account &amp; Data" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#0284C7;fontSize=11;fontStyle=1;" vertex="1" parent="grp_client">
+          <mxGeometry x="25" y="385" width="250" height="65" as="geometry" />
+        </mxCell>
+        <mxCell id="ui_api_client" value="api.ts (fetch + credentials: include)&#xa;HttpOnly Cookie Auth" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E0F2FE;strokeColor=#0369A1;fontSize=10;fontStyle=1;" vertex="1" parent="grp_client">
+          <mxGeometry x="25" y="465" width="250" height="40" as="geometry" />
+        </mxCell>
+
+        <!-- Backend API Layer Container -->
+        <mxCell id="grp_api" value="2. Backend API &amp; Processing Layer (FastAPI · Docker non-root appuser · Render)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ECFDF5;strokeColor=#059669;strokeWidth=1.5;verticalAlign=top;fontStyle=1;fontSize=13;fontColor=#047857;spacingTop=8;" vertex="1" parent="1">
+          <mxGeometry x="390" y="130" width="700" height="520" as="geometry" />
+        </mxCell>
+
+        <mxCell id="api_gw" value="src/api.py — FastAPI REST Gateway&#xa;Security Headers · CORS · OAuth Callback · /api/health (git_sha) · DELETE /api/account" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#D1FAE5;strokeColor=#059669;fontSize=11;fontStyle=1;" vertex="1" parent="grp_api">
+          <mxGeometry x="30" y="45" width="640" height="55" as="geometry" />
+        </mxCell>
+
+        <mxCell id="mod_oauth" value="src/gmail_oauth.py&#xa;OAuth 2.0 PKCE (S256)&#xa;gmail.readonly Scope Check&#xa;Provider-Focused Query&#xa;SSRF-Guarded Link Fetcher" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#059669;fontSize=10.5;fontStyle=1;" vertex="1" parent="grp_api">
+          <mxGeometry x="30" y="130" width="200" height="105" as="geometry" />
+        </mxCell>
+
+        <mxCell id="mod_service" value="src/service.py&#xa;Sync &amp; Analytics Orchestrator&#xa;Per-User Workspace Isolation&#xa;Known-Provider Gate&#xa;(Blocks Amazon/Generic Bills)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#059669;fontSize=10.5;fontStyle=1;" vertex="1" parent="grp_api">
+          <mxGeometry x="250" y="130" width="210" height="105" as="geometry" />
+        </mxCell>
+
+        <mxCell id="mod_extractor" value="src/extractor.py&#xa;1. Deterministic Rule Engine&#xa;2. Smart Hybrid LLM Fallback&#xa;Guardrails &amp; Prompt Quarantine&#xa;(&lt;untrusted_receipt_text&gt;)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#059669;fontSize=10.5;fontStyle=1;" vertex="1" parent="grp_api">
+          <mxGeometry x="480" y="130" width="190" height="105" as="geometry" />
+        </mxCell>
+
+        <mxCell id="mod_reporter" value="src/reporter.py &amp; emailer.py&#xa;Deduplication (SHA-256)&#xa;Up/Down Trip Directions&#xa;Formula-Safe XLSX / CSV&#xa;ZIP Claim Package Builder" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#059669;fontSize=10.5;fontStyle=1;" vertex="1" parent="grp_api">
+          <mxGeometry x="30" y="275" width="200" height="105" as="geometry" />
+        </mxCell>
+
+        <mxCell id="mod_pdf" value="src/pdf_report.py&#xa;ReportLab A4 Insights PDF&#xa;ClaimPulse Brand Icon&#xa;(frontend/public/icon.png)&#xa;Statement Period &amp; GST Split" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#059669;fontSize=10.5;fontStyle=1;" vertex="1" parent="grp_api">
+          <mxGeometry x="250" y="275" width="210" height="105" as="geometry" />
+        </mxCell>
+
+        <mxCell id="mod_ledger" value="src/ledger.py &amp; logger.py&#xa;Parameterized SQLite Queries&#xa;30-Day Recycle Bin (Soft Delete)&#xa;0600/0700 File Permissions&#xa;IST Audit &amp; Lifecycle Logs" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#059669;fontSize=10.5;fontStyle=1;" vertex="1" parent="grp_api">
+          <mxGeometry x="480" y="275" width="190" height="105" as="geometry" />
+        </mxCell>
+
+        <mxCell id="sec_bar" value="Security Controls: 15 MB / 50-Page PDF Limits · sanitize_filename() · sanitize_spreadsheet_cell() · html.escape() · Optional Fernet Session Encryption" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;fontSize=10;fontStyle=1;fontColor=#92400E;" vertex="1" parent="grp_api">
+          <mxGeometry x="30" y="420" width="640" height="65" as="geometry" />
+        </mxCell>
+
+        <!-- External Services Container -->
+        <mxCell id="grp_ext" value="3. External Services &amp; AI" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F5F3FF;strokeColor=#7C3AED;strokeWidth=1.5;verticalAlign=top;fontStyle=1;fontSize=13;fontColor=#6D28D9;spacingTop=8;" vertex="1" parent="1">
+          <mxGeometry x="1140" y="130" width="420" height="310" as="geometry" />
+        </mxCell>
+
+        <mxCell id="ext_oauth" value="Google OAuth 2.0 / Auth Platform&#xa;Token Exchange · Profile · Revoke" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#7C3AED;fontSize=11;fontStyle=1;" vertex="1" parent="grp_ext">
+          <mxGeometry x="25" y="45" width="370" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="ext_gmail" value="Gmail REST API (Read-Only)&#xa;PDF Attachments &amp; Allowlisted Ride Links" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#7C3AED;fontSize=11;fontStyle=1;" vertex="1" parent="grp_ext">
+          <mxGeometry x="25" y="115" width="370" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="ext_llm" value="Free-Tier Cloud LLM (Optional Hybrid)&#xa;Gemini (x-goog-api-key header) / Groq" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#7C3AED;fontSize=11;fontStyle=1;" vertex="1" parent="grp_ext">
+          <mxGeometry x="25" y="185" width="370" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="ext_ollama" value="Local Ollama (Local Mode Only)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EDE9FE;strokeColor=#7C3AED;fontSize=10.5;fontStyle=1;" vertex="1" parent="grp_ext">
+          <mxGeometry x="25" y="250" width="370" height="40" as="geometry" />
+        </mxCell>
+
+        <!-- Storage Container -->
+        <mxCell id="grp_store" value="4. Isolated Per-User Storage (0700 / 0600)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFF7ED;strokeColor=#EA580C;strokeWidth=1.5;verticalAlign=top;fontStyle=1;fontSize=13;fontColor=#C2410C;spacingTop=8;" vertex="1" parent="1">
+          <mxGeometry x="1140" y="465" width="420" height="185" as="geometry" />
+        </mxCell>
+
+        <mxCell id="db_sqlite" value="SQLite Ledger&#xa;data/users/&lt;sha256[:16]&gt;/data/claims.db" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=12;fillColor=#FFFFFF;strokeColor=#EA580C;fontSize=10;fontStyle=1;" vertex="1" parent="grp_store">
+          <mxGeometry x="25" y="40" width="180" height="75" as="geometry" />
+        </mxCell>
+        <mxCell id="db_files" value="Receipt Store&#xa;data/users/&lt;hash&gt;/claims/" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=12;fillColor=#FFFFFF;strokeColor=#EA580C;fontSize=10;fontStyle=1;" vertex="1" parent="grp_store">
+          <mxGeometry x="220" y="40" width="175" height="75" as="geometry" />
+        </mxCell>
+        <mxCell id="db_sess" value="data/.sessions.json (0600) — Optional Fernet via SESSION_ENCRYPTION_KEY" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFEDD5;strokeColor=#EA580C;fontSize=9.5;fontStyle=1;" vertex="1" parent="grp_store">
+          <mxGeometry x="25" y="130" width="370" height="38" as="geometry" />
+        </mxCell>
+
+        <!-- CI/CD & Deployment Bar -->
+        <mxCell id="grp_cicd" value="5. CI/CD, Security Audits &amp; Production Deployment" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#475569;strokeWidth=1.5;verticalAlign=top;fontStyle=1;fontSize=13;fontColor=#1E293B;spacingTop=8;" vertex="1" parent="1">
+          <mxGeometry x="40" y="685" width="1520" height="120" as="geometry" />
+        </mxCell>
+
+        <mxCell id="ci_git" value="Git Workflow&#xa;development → main → development" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#475569;fontSize=11;fontStyle=1;" vertex="1" parent="grp_cicd">
+          <mxGeometry x="30" y="45" width="260" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="ci_gha" value="GitHub Actions (.github/workflows/ci.yml)&#xa;unittest · frontend-build · pip-audit · gitleaks" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#475569;fontSize=11;fontStyle=1;" vertex="1" parent="grp_cicd">
+          <mxGeometry x="350" y="45" width="360" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="cd_render" value="Render (Backend Docker)&#xa;python:3.12-slim · uvicorn src.api:app" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#059669;fontSize=11;fontStyle=1;" vertex="1" parent="grp_cicd">
+          <mxGeometry x="770" y="45" width="340" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="cd_vercel" value="Vercel (Frontend SPA)&#xa;Vite Production Build (dist/)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#0284C7;fontSize=11;fontStyle=1;" vertex="1" parent="grp_cicd">
+          <mxGeometry x="1170" y="45" width="320" height="55" as="geometry" />
+        </mxCell>
+
+        <!-- Primary Arrows -->
+        <mxCell id="e1" value="HTTPS + Cookie" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#0284C7;strokeWidth=2;fontSize=10;fontStyle=1;" edge="1" parent="1" source="grp_client" target="api_gw">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e2" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#059669;strokeWidth=1.5;" edge="1" parent="grp_api" source="api_gw" target="mod_oauth">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e3" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#059669;strokeWidth=1.5;" edge="1" parent="grp_api" source="api_gw" target="mod_service">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e4" value="PDFs/TXT" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#059669;strokeWidth=1.5;fontSize=9;" edge="1" parent="grp_api" source="mod_service" target="mod_extractor">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e5" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#059669;strokeWidth=1.5;" edge="1" parent="grp_api" source="mod_service" target="mod_pdf">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e6" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#059669;strokeWidth=1.5;" edge="1" parent="grp_api" source="mod_service" target="mod_reporter">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e7" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#059669;strokeWidth=1.5;" edge="1" parent="grp_api" source="mod_extractor" target="mod_ledger">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e8" value="OAuth / Gmail" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#7C3AED;strokeWidth=1.8;fontSize=10;fontStyle=1;" edge="1" parent="1" source="mod_oauth" target="ext_oauth">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e9" value="LLM Fallback" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#7C3AED;strokeWidth=1.5;dashed=1;fontSize=9;" edge="1" parent="1" source="mod_extractor" target="ext_llm">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e10" value="R/W Isolated" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#EA580C;strokeWidth=1.8;fontSize=10;fontStyle=1;" edge="1" parent="1" source="mod_ledger" target="db_sqlite">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e11" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#475569;strokeWidth=1.8;" edge="1" parent="grp_cicd" source="ci_git" target="ci_gha">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e12" value="Deploy" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#059669;strokeWidth=1.8;fontSize=9.5;" edge="1" parent="grp_cicd" source="ci_gha" target="cd_render">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e13" value="Deploy" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#0284C7;strokeWidth=1.8;fontSize=9.5;" edge="1" parent="grp_cicd" source="ci_gha" target="cd_vercel">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

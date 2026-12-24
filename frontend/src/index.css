@@ -58,6 +58,79 @@
     letter-spacing: -0.011em;
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
+    color-scheme: light;
+  }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
+  select option,
+  select optgroup {
+    background-color: #ffffff;
+    color: #0f172a;
+  }
+
+  .dark select option,
+  .dark select optgroup {
+    background-color: #11141c;
+    color: #f1f5f9;
+  }
+
+  select option:checked {
+    background-color: #e2e8f0;
+    color: #0f172a;
+  }
+
+  .dark select option:checked {
+    background-color: #1e293b;
+    color: #ffffff;
+  }
+
+  input,
+  select,
+  textarea {
+    color: #0f172a;
+    caret-color: #0f172a;
+  }
+
+  .dark input,
+  .dark select,
+  .dark textarea {
+    color: #f1f5f9;
+    caret-color: #f1f5f9;
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: #64748b;
+    opacity: 1;
+  }
+
+  .dark input::placeholder,
+  .dark textarea::placeholder {
+    color: #94a3b8;
+    opacity: 1;
+  }
+
+  input:-webkit-autofill,
+  input:-webkit-autofill:hover,
+  input:-webkit-autofill:focus,
+  select:-webkit-autofill,
+  textarea:-webkit-autofill {
+    -webkit-text-fill-color: #0f172a;
+    box-shadow: 0 0 0 1000px #f4f5f7 inset;
+    transition: background-color 9999s ease-out 0s;
+  }
+
+  .dark input:-webkit-autofill,
+  .dark input:-webkit-autofill:hover,
+  .dark input:-webkit-autofill:focus,
+  .dark select:-webkit-autofill,
+  .dark textarea:-webkit-autofill {
+    -webkit-text-fill-color: #f1f5f9;
+    box-shadow: 0 0 0 1000px #1e293b inset;
+    transition: background-color 9999s ease-out 0s;
   }
 
   h1, h2, h3, .font-display {

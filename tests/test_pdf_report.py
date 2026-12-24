@@ -93,6 +93,7 @@ class TestPdfReport(unittest.TestCase):
         self.assertGreaterEqual(len(reader.pages[0].images), 1)
         self.assertIn("ClaimPulse", text)
         self.assertIn("Spend Analysis Statement", text)
+        self.assertIn("01 Dec 2026 - 31 Dec 2026", text)
         self.assertIn("Uber", text)
         self.assertIn("JioFiber", text)
         self.assertIn("Salt Lake Sec V", text)

@@ -33,8 +33,6 @@ COMMUTE_KEYWORDS = (
     "trip",
     "cab",
     "taxi",
-    "invoice",
-    "receipt",
 )
 
 

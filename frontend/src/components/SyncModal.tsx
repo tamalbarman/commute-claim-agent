@@ -61,7 +61,7 @@ export function SyncModal({ open, onClose, config, onSync }: Props) {
         start_date: startDate,
         end_date: endDate,
         category,
-        engine_mode: engineMode,
+        engine_mode: config?.public_mode ? (config.default_engine || 'rule') : engineMode,
       });
       setResult(res);
     } catch (err) {
@@ -159,7 +159,7 @@ export function SyncModal({ open, onClose, config, onSync }: Props) {
             </label>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className={config?.public_mode ? 'grid grid-cols-1 gap-3' : 'grid grid-cols-2 gap-3'}>
             <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
               Category
               <select
@@ -172,18 +172,20 @@ export function SyncModal({ open, onClose, config, onSync }: Props) {
                 <option value="broadband">Broadband only</option>
               </select>
             </label>
-            <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-              Extractor
-              <select
-                value={engineMode}
-                onChange={(e) => setEngineMode(e.target.value as 'rule' | 'hybrid' | 'ollama')}
-                className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
-              >
-                <option value="rule">Deterministic Rules</option>
-                {config?.engines.hybrid && <option value="hybrid">Smart Hybrid (LLM)</option>}
-                {config?.engines.ollama && <option value="ollama">Local Ollama</option>}
-              </select>
-            </label>
+            {!config?.public_mode && (
+              <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Extractor
+                <select
+                  value={engineMode}
+                  onChange={(e) => setEngineMode(e.target.value as 'rule' | 'hybrid' | 'ollama')}
+                  className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
+                >
+                  <option value="rule">Deterministic Rules</option>
+                  {config?.engines.hybrid && <option value="hybrid">Smart Hybrid (LLM)</option>}
+                  {config?.engines.ollama && <option value="ollama">Local Ollama</option>}
+                </select>
+              </label>
+            )}
           </div>
 
           {error && (
@@ -195,10 +197,25 @@ export function SyncModal({ open, onClose, config, onSync }: Props) {
           {result && (
             <div className="rounded-xl border border-emerald-200 bg-emerald-50/90 px-3.5 py-3 text-xs text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300 flex items-start gap-2">
               <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
-              <div>
-                Found <strong>{result.discovered}</strong> receipt(s) · Saved{' '}
-                <strong>{result.saved}</strong> new · Skipped {result.skipped_cached} cached (
-                {result.duration_sec}s)
+              <div className="space-y-0.5">
+                <div>
+                  Found <strong>{result.discovered}</strong> receipt(s) · Saved{' '}
+                  <strong>{result.saved}</strong> new · Skipped {result.skipped_cached} cached (
+                  {result.duration_sec}s)
+                </div>
+                {((result.skipped_unrecognized || 0) > 0 || result.failed.length > 0) && (
+                  <div className="text-[11px] text-emerald-700/90 dark:text-emerald-300/80">
+                    {(result.skipped_unrecognized || 0) > 0 && (
+                      <span>
+                        Ignored {result.skipped_unrecognized} non-commute/broadband doc(s)
+                      </span>
+                    )}
+                    {(result.skipped_unrecognized || 0) > 0 && result.failed.length > 0 && ' · '}
+                    {result.failed.length > 0 && (
+                      <span>{result.failed.length} could not be parsed</span>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           )}

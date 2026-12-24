@@ -22,6 +22,8 @@ export interface AppConfig {
     ollama: boolean;
   };
   llm_provider?: string | null;
+  version?: string;
+  git_sha?: string | null;
 }
 
 export interface ClaimRow {
@@ -75,6 +77,7 @@ export interface SyncResult {
   parsed: number;
   saved: number;
   skipped_cached: number;
+  skipped_unrecognized?: number;
   failed: string[];
   engine_mode: string;
   duration_sec: number;

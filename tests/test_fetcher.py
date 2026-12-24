@@ -33,6 +33,8 @@ class TestFetcher(unittest.TestCase):
         ]
         for req in required:
             self.assertIn(req, COMMUTE_KEYWORDS)
+        for generic in ("invoice", "receipt", "bill", "statement"):
+            self.assertNotIn(generic, COMMUTE_KEYWORDS)
 
     def test_test_imap_connection_missing_credentials(self):
         from src.fetcher import test_imap_connection

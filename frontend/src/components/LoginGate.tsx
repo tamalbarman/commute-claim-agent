@@ -10,6 +10,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { BrandLogo, KOLKATA_BRANDS } from './BrandLogo';
+import { LegalModal, type LegalTab } from './LegalModal';
 import { Reveal } from './Reveal';
 
 interface Props {
@@ -132,6 +133,7 @@ const SAMPLES: SampleReceipt[] = [
 ];
 
 export function LoginGate({ onSignIn, loading, oauthConfigured, error, onContinueLocal }: Props) {
+  const [legalTab, setLegalTab] = useState<LegalTab | null>(null);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [mode, setMode] = useState<'parsed' | 'raw'>('parsed');
   const [paused, setPaused] = useState(false);
@@ -639,10 +641,27 @@ export function LoginGate({ onSignIn, loading, oauthConfigured, error, onContinu
             >
               GitHub
             </a>{' '}
+            ·{' '}
+            <button
+              type="button"
+              onClick={() => setLegalTab('privacy')}
+              className="hover:text-emerald-600 dark:hover:text-emerald-400 transition"
+            >
+              Privacy
+            </button>{' '}
+            ·{' '}
+            <button
+              type="button"
+              onClick={() => setLegalTab('terms')}
+              className="hover:text-emerald-600 dark:hover:text-emerald-400 transition"
+            >
+              Terms
+            </button>{' '}
             · MIT License
           </div>
         </div>
       </footer>
+      <LegalModal tab={legalTab} onChangeTab={setLegalTab} onClose={() => setLegalTab(null)} />
     </div>
   );
 }

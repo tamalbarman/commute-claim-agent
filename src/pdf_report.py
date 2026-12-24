@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import html
 import io
+import logging
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,8 @@ from reportlab.platypus import (
 )
 
 from src.logger import current_local_datetime
+
+logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 BRAND_ICON_PATH = PROJECT_ROOT / "frontend" / "public" / "icon.png"
@@ -194,9 +197,11 @@ def build_spend_analysis_pdf(
     logo_cell: Any = Paragraph("<b>CP</b>", s_title)
     if BRAND_ICON_PATH.exists():
         try:
-            logo_cell = Image(str(BRAND_ICON_PATH), width=13 * mm, height=13 * mm)
-        except Exception:
-            pass
+            logo_cell = Image(str(BRAND_ICON_PATH), width=13 * mm, height=13 * mm, kind="proportional")
+        except Exception as exc:
+            logger.warning("Failed to embed brand icon from %s: %s", BRAND_ICON_PATH, exc)
+    else:
+        logger.warning("Brand icon not found at %s; using text fallback", BRAND_ICON_PATH)
 
     generated_ts = current_local_datetime().strftime("%d %b %Y, %I:%M %p")
     account_line = _esc(user_name or user_email or "Local Workspace", max_len=42)
@@ -217,14 +222,15 @@ def build_spend_analysis_pdf(
                 Paragraph(meta_right, ParagraphStyle("hr", fontName="Helvetica", fontSize=8, leading=11.5, alignment=2, textColor=WHITE)),
             ]
         ],
-        colWidths=[18 * mm, content_w - 78 * mm, 60 * mm],
+        colWidths=[20 * mm, content_w - 84 * mm, 64 * mm],
     )
     header_tbl.setStyle(
         TableStyle(
             [
                 ("BACKGROUND", (0, 0), (-1, -1), INK),
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("LEFTPADDING", (0, 0), (0, 0), 14),
+                ("LEFTPADDING", (0, 0), (0, 0), 12),
+                ("RIGHTPADDING", (0, 0), (0, 0), 4),
                 ("LEFTPADDING", (1, 0), (1, 0), 4),
                 ("RIGHTPADDING", (-1, 0), (-1, 0), 14),
                 ("TOPPADDING", (0, 0), (-1, -1), 13),

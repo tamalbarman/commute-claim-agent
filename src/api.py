@@ -7,6 +7,7 @@ and selective ZIP/XLSX/CSV claim package exports.
 
 from __future__ import annotations
 
+import logging
 import os
 import secrets
 import time
@@ -35,6 +36,7 @@ from src.service import (
     RECYCLE_RETENTION_DAYS,
     default_engine_mode,
     delete_claims_for_user,
+    delete_user_workspace,
     export_claim_package,
     ingest_uploaded_files,
     is_public_mode,
@@ -47,6 +49,8 @@ from src.service import (
 )
 
 load_env_file()
+
+logger = logging.getLogger(__name__)
 
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/")
 OAUTH_REDIRECT_URI = (
@@ -66,10 +70,27 @@ from pathlib import Path
 _SESSION_FILE = Path(__file__).resolve().parent.parent / "data" / ".sessions.json"
 
 
+def _get_session_cipher() -> Any | None:
+    """Returns a Fernet cipher when SESSION_ENCRYPTION_KEY and cryptography are available."""
+    key = os.getenv("SESSION_ENCRYPTION_KEY", "").strip()
+    if not key:
+        return None
+    try:
+        from cryptography.fernet import Fernet
+
+        return Fernet(key.encode("utf-8"))
+    except Exception:
+        return None
+
+
 def _load_sessions() -> dict[str, dict[str, Any]]:
     try:
         if _SESSION_FILE.exists():
-            data = json.loads(_SESSION_FILE.read_text(encoding="utf-8"))
+            raw = _SESSION_FILE.read_bytes()
+            cipher = _get_session_cipher()
+            if cipher and raw.startswith(b"gAAAAA"):
+                raw = cipher.decrypt(raw)
+            data = json.loads(raw.decode("utf-8"))
             if isinstance(data, dict):
                 return data
     except Exception:
@@ -80,7 +101,11 @@ def _load_sessions() -> dict[str, dict[str, Any]]:
 def _save_sessions() -> None:
     try:
         _SESSION_FILE.parent.mkdir(parents=True, exist_ok=True)
-        _SESSION_FILE.write_text(json.dumps(_SESSIONS), encoding="utf-8")
+        payload = json.dumps(_SESSIONS).encode("utf-8")
+        cipher = _get_session_cipher()
+        if cipher:
+            payload = cipher.encrypt(payload)
+        _SESSION_FILE.write_bytes(payload)
         try:
             os.chmod(_SESSION_FILE, 0o600)
         except Exception:
@@ -131,7 +156,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=_allowed_origins(),
     allow_credentials=True,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization"],
 )
 
@@ -234,8 +259,15 @@ def root() -> dict[str, Any]:
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
+    git_sha = (
+        os.getenv("RENDER_GIT_COMMIT", "").strip()
+        or os.getenv("GIT_SHA", "").strip()
+        or None
+    )
     return {
         "status": "ok",
+        "version": app.version,
+        "git_sha": git_sha[:12] if git_sha else None,
         "timestamp": current_local_datetime().isoformat(),
         "public_mode": is_public_mode(),
     }
@@ -245,6 +277,11 @@ def health() -> dict[str, Any]:
 def get_config() -> dict[str, Any]:
     cloud = check_cloud_llm_status()
     ollama = check_ollama_status() if not is_public_mode() else {"available": False}
+    git_sha = (
+        os.getenv("RENDER_GIT_COMMIT", "").strip()
+        or os.getenv("GIT_SHA", "").strip()
+        or None
+    )
     return {
         "public_mode": is_public_mode(),
         "oauth_configured": is_oauth_configured(),
@@ -255,6 +292,8 @@ def get_config() -> dict[str, Any]:
             "ollama": bool(ollama.get("available")),
         },
         "llm_provider": cloud.get("provider"),
+        "version": app.version,
+        "git_sha": git_sha[:12] if git_sha else None,
     }
 
 
@@ -327,6 +366,7 @@ def auth_callback(
         code_verifier=verifier,
     )
     if not ok:
+        logger.warning("OAuth token exchange failed: %s", msg)
         return RedirectResponse(url=f"{FRONTEND_URL}/?auth_error=token_exchange_failed")
 
     if not has_gmail_readonly_scope(token_store=token_store):
@@ -365,6 +405,28 @@ def auth_logout(request: Request, response: Response) -> dict[str, Any]:
             pass
     _clear_session_cookie(response)
     return {"ok": True}
+
+
+@app.delete("/api/account")
+def delete_account(
+    request: Request,
+    response: Response,
+    sess: dict[str, Any] = Depends(_require_user),
+) -> dict[str, Any]:
+    """Revokes Google OAuth access and permanently deletes the user's isolated data."""
+    user_email = sess.get("email")
+    if sess.get("token_store"):
+        try:
+            revoke_oauth_access(token_store=sess["token_store"])
+        except Exception:
+            pass
+    deleted = delete_user_workspace(user_email=user_email)
+    sid = request.cookies.get(SESSION_COOKIE_NAME)
+    if sid:
+        _SESSIONS.pop(sid, None)
+        _save_sessions()
+    _clear_session_cookie(response)
+    return {"deleted": deleted, "ok": True}
 
 
 @app.get("/api/claims")

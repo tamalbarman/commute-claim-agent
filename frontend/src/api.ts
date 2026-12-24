@@ -36,6 +36,7 @@ export const api = {
   getMe: () => request<AuthState>('/api/auth/me'),
   getLoginUrl: () => request<{ auth_url: string }>('/api/auth/login'),
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  deleteAccount: () => request<{ deleted: boolean; ok: boolean }>('/api/account', { method: 'DELETE' }),
 
   getClaims: (params: Record<string, string>) => {
     const qs = new URLSearchParams();
