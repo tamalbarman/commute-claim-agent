@@ -12,6 +12,7 @@ import secrets
 import threading
 import time
 from datetime import datetime, timedelta
+from email.utils import getaddresses
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlencode, urljoin, urlparse
 
@@ -35,7 +36,7 @@ GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me"
 READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly openid email profile"
 MAX_PDF_BYTES = 15 * 1024 * 1024
 
-_ALLOWED_RECEIPT_DOMAINS = (
+_COMMUTE_SENDER_DOMAINS = (
     "uber.com",
     "ubereats.com",
     "olacabs.com",
@@ -47,12 +48,55 @@ _ALLOWED_RECEIPT_DOMAINS = (
     "meru.in",
     "savaari.com",
     "quickride.in",
+)
+_BROADBAND_SENDER_DOMAINS = (
     "jio.com",
     "airtel.in",
-    "actcorp.in",
-    "bsnl.in",
-    "hathway.com",
+    "airtel.com",
 )
+_ALLOWED_RECEIPT_DOMAINS = _COMMUTE_SENDER_DOMAINS + _BROADBAND_SENDER_DOMAINS
+
+
+def _get_allowed_sender_domains(category_filter: str = "all") -> tuple[str, ...]:
+    if category_filter == "commute":
+        return _COMMUTE_SENDER_DOMAINS
+    if category_filter == "broadband":
+        return _BROADBAND_SENDER_DOMAINS
+    return _ALLOWED_RECEIPT_DOMAINS
+
+
+def _extract_single_sender_domain(from_header: str) -> str | None:
+    """Extracts a normalized domain only when From header contains exactly one valid address."""
+    raw = (from_header or "").strip()
+    if not raw or "\r" in raw or "\n" in raw:
+        return None
+    addresses = [addr.strip() for _, addr in getaddresses([raw]) if addr and addr.strip()]
+    if len(addresses) != 1 or "@" not in addresses[0]:
+        return None
+    local, domain = addresses[0].rsplit("@", 1)
+    domain = domain.strip().lower().rstrip(".")
+    if not local or not domain or "." not in domain or " " in domain:
+        return None
+    return domain
+
+
+def is_allowed_sender_email(from_header: str, category_filter: str = "all") -> bool:
+    """Verifies the single actual From address (ignoring display name) matches an allowlisted provider domain."""
+    domain = _extract_single_sender_domain(from_header)
+    if not domain:
+        return False
+    allowed = _get_allowed_sender_domains(category_filter)
+    return any(domain == d or domain.endswith(f".{d}") for d in allowed)
+
+
+def has_failed_email_auth(headers: dict[str, str]) -> bool:
+    """Returns True when Gmail Authentication-Results explicitly flags DMARC or SPF+DKIM failure."""
+    auth_results = (headers.get("authentication-results") or "").lower()
+    if not auth_results:
+        return False
+    if "dmarc=fail" in auth_results:
+        return True
+    return "spf=fail" in auth_results and "dkim=fail" in auth_results
 _RECEIPT_URL_HINT_RE = re.compile(r"(pdf|receipt|invoice|trip|download|bill|statement)", re.IGNORECASE)
 _HREF_RE = re.compile(r'href=["\'](https://[^"\'\s<>]+)["\']', re.IGNORECASE)
 _PLAIN_URL_RE = re.compile(r'https://[^\s<>"\']+', re.IGNORECASE)
@@ -938,19 +982,13 @@ def fetch_gmail_oauth_pdfs(
     saved_pdfs: list[Path] = []
     seen_hashes: set[str] = set()
 
-    # Build Gmail query filter
+    # Build Gmail query filter using strict provider sender-domain allowlist
     after_str = start_date.strftime("%Y/%m/%d")
     # before is exclusive in Gmail search, so add 1 day to include end_date
     before_str = (end_date + timedelta(days=1)).strftime("%Y/%m/%d")
-    broadband_keywords = ("jio", "jiofiber", "airtel", "act fibernet", "bsnl", "hathway", "broadband", "wifi", "fiber")
-    if category_filter == "commute":
-        selected_keywords = COMMUTE_KEYWORDS
-    elif category_filter == "broadband":
-        selected_keywords = broadband_keywords
-    else:
-        selected_keywords = tuple(dict.fromkeys(COMMUTE_KEYWORDS + broadband_keywords))
-    query_parts = " OR ".join(f'"{k}"' for k in selected_keywords)
-    gmail_query = f"after:{after_str} before:{before_str} filename:pdf ({query_parts})"
+    allowed_domains = _get_allowed_sender_domains(category_filter)
+    from_clause = " OR ".join(allowed_domains)
+    gmail_query = f"after:{after_str} before:{before_str} filename:pdf from:({from_clause})"
 
     logger.info("Searching Gmail with query: %s", gmail_query)
 
@@ -1004,11 +1042,10 @@ def fetch_gmail_oauth_pdfs(
         seen_msg_ids = {m["id"] for m in messages if "id" in m}
 
         if category_filter in ("all", "commute"):
+            commute_from = " OR ".join(_COMMUTE_SENDER_DOMAINS)
             ride_query = (
-                f'after:{after_str} before:{before_str} -filename:pdf '
-                '("uber" OR "ola" OR "rapido" OR "yatri sathi" OR "yatrisathi" OR "wbtidcl" '
-                'OR "indrive" OR "indriver" OR "snap-e" OR "snape" OR "infu" OR "blusmart" '
-                'OR "meru" OR "mega cabs" OR "quick ride" OR "savaari") '
+                f"after:{after_str} before:{before_str} -filename:pdf "
+                f"from:({commute_from}) "
                 '("receipt" OR "trip" OR "invoice" OR "fare" OR "ride" OR "booking" OR "payment" OR "ticket" OR "bill" OR "summary")'
             )
             logger.info("Searching Gmail for link/body ride receipts: %s", ride_query)
@@ -1049,6 +1086,19 @@ def fetch_gmail_oauth_pdfs(
 
             msg_data = m_resp.json()
             payload = msg_data.get("payload", {})
+            hdrs = {
+                h.get("name", "").lower(): h.get("value", "")
+                for h in payload.get("headers", [])
+            }
+            sender_header = hdrs.get("from", "")
+            if not is_allowed_sender_email(sender_header, category_filter=category_filter):
+                sender_domain = _extract_single_sender_domain(sender_header) or "unparseable"
+                logger.info("Skipping message %s from non-allowlisted domain: %s", msg_id, sender_domain)
+                return []
+            if has_failed_email_auth(hdrs):
+                logger.warning("Skipping message %s due to failed sender authentication (DMARC/SPF/DKIM).", msg_id)
+                return []
+
             parts = payload.get("parts", [payload])
             results: list[tuple[str, str, bytes]] = []
 
@@ -1079,10 +1129,6 @@ def fetch_gmail_oauth_pdfs(
                         break
                 if not results and len(body_text) >= 60:
                     if re.search(r"(?:₹|INR|Rs\.?|Total|Fare|Trip|Receipt|Invoice|Amount|Paid|Booking)", body_text, re.IGNORECASE):
-                        hdrs = {
-                            h.get("name", "").lower(): h.get("value", "")
-                            for h in payload.get("headers", [])
-                        }
                         meta_lines = []
                         if hdrs.get("subject"):
                             meta_lines.append(f"Subject: {hdrs['subject']}")

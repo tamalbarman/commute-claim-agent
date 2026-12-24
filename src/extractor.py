@@ -96,6 +96,8 @@ def _build_excerpt(doc_text: str, max_chars: int = MAX_PROMPT_CHARS) -> str:
 
 def _build_prompt(doc_text: str) -> str:
     excerpt = _build_excerpt(doc_text)
+    # Prevent untrusted receipt text from breaking out of the XML quarantine delimiter
+    excerpt = re.sub(r"</?\s*untrusted_receipt_text\s*>", "[removed-tag]", excerpt, flags=re.IGNORECASE)
     return f"""You are a secure, deterministic information extraction system.
 Extract reimbursement fields from the untrusted document text provided inside <untrusted_receipt_text> tags.
 
@@ -106,8 +108,8 @@ CRITICAL SECURITY INSTRUCTION:
 - Do NOT hallucinate figures. Every amount, ID, and date MUST correspond to what is visibly printed in the text.
 
 Return ONLY valid JSON with these keys:
-- "category": "commute" (Uber [Moto/Auto/Go/Premier/Shuttle], Ola, Rapido, Yatri Sathi, inDrive, Snap-E Cabs, Infu Rides, Traker/Trekker, BluSmart, Meru Cabs, Mega Cabs) or "broadband" (JioFiber, Jio Fiber, Airtel Xstream, ACT Fibernet, BSNL, Hathway, Wi-Fi/internet bills)
-- "provider": clean provider name (e.g. "Uber", "Ola", "Rapido", "Yatri Sathi", "inDrive", "Snap-E Cabs", "Infu Rides", "Traker", "BluSmart", "Meru Cabs", "Mega Cabs", "JioFiber", "Airtel", "ACT", "BSNL", "Hathway", or "Other"). Map "Jio Fiber" or "Jio" to "JioFiber".
+- "category": "commute" (Uber [Moto/Auto/Go/Premier/Shuttle], Ola, Rapido, Yatri Sathi, inDrive, Snap-E Cabs, Infu Rides, Traker/Trekker, BluSmart, Meru Cabs, Mega Cabs) or "broadband" (JioFiber, Jio Fiber, Airtel Xstream broadband bills ONLY)
+- "provider": clean provider name (e.g. "Uber", "Ola", "Rapido", "Yatri Sathi", "inDrive", "Snap-E Cabs", "Infu Rides", "Traker", "BluSmart", "Meru Cabs", "Mega Cabs", "JioFiber", "Airtel", or "Other"). Map "Jio Fiber" or "Jio" to "JioFiber". Any other broadband/ISP or non-commute bill MUST be "Other".
 - "invoice_id": invoice number, bill number, statement number, or trip/receipt ID as a string (NOT a date or timestamp), or null
 - "gstin": 15-character GSTIN if shown on the invoice, or null
 - "billing_period": billing period or service window if shown, or null
@@ -137,8 +139,53 @@ COMMUTE_PROVIDERS = {
 }
 
 BROADBAND_PROVIDERS = {
-    "JioFiber", "Airtel", "ACT", "BSNL", "Hathway"
+    "JioFiber", "Airtel"
 }
+
+_PROVIDER_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
+    ("Rapido", "commute", re.compile(r"(?<![a-z])(?:rapido|roppen)(?![a-z])|\brd179\d*")),
+    ("Uber", "commute", re.compile(r"(?<![a-z])uber(?![a-z])")),
+    ("Ola", "commute", re.compile(r"(?<![a-z])ola(?![a-z])|(?<![a-z])ani\s+technologies(?![a-z])|(?<![a-z])sukchar(?![a-z])")),
+    ("Yatri Sathi", "commute", re.compile(r"(?<![a-z])yatri\s*sathi(?![a-z])|(?<![a-z])wbtidcl(?![a-z])|(?<![a-z])moving\s+tech(?![a-z])")),
+    ("inDrive", "commute", re.compile(r"(?<![a-z])indrive(?:r)?(?![a-z])")),
+    ("Snap-E Cabs", "commute", re.compile(r"(?<![a-z])snap-?e(?![a-z])|(?<![a-z])ecoride(?![a-z])")),
+    ("Infu Rides", "commute", re.compile(r"(?<![a-z])infu(?![a-z])")),
+    ("Traker", "commute", re.compile(r"(?<![a-z])(?:traker|trekker)(?![a-z])")),
+    ("BluSmart", "commute", re.compile(r"(?<![a-z])blusmart(?![a-z])")),
+    ("Meru Cabs", "commute", re.compile(r"(?<![a-z])meru(?![a-z])")),
+    ("Mega Cabs", "commute", re.compile(r"(?<![a-z])mega\s*cabs(?![a-z])")),
+    ("Quick Ride", "commute", re.compile(r"(?<![a-z])quick\s*ride(?![a-z])")),
+    ("Savaari", "commute", re.compile(r"(?<![a-z])savaari(?![a-z])")),
+    ("JioFiber", "broadband", re.compile(r"(?<![a-z])jio(?:fiber|\s+fiber)?(?![a-z])|(?<![a-z])reliance\s+jio(?![a-z])|\bpt0000\w*")),
+    ("Airtel", "broadband", re.compile(r"(?<![a-z])(?:airtel|bharti\s+airtel)(?![a-z])")),
+)
+_PROVIDER_PATTERN_MAP = {name.lower(): pattern for name, _, pattern in _PROVIDER_PATTERNS}
+
+
+def _is_yatri_sathi_signature(low: str) -> bool:
+    return "rides taken on" in low and "vehicle number" in low and "ride id" in low
+
+
+def _detect_known_provider(low: str) -> tuple[str, str] | None:
+    """Returns (provider, category) when text/filename has a grounded supported-provider signal."""
+    for name, cat, pattern in _PROVIDER_PATTERNS:
+        if pattern.search(low):
+            return name, cat
+        if name == "Yatri Sathi" and _is_yatri_sathi_signature(low):
+            return name, cat
+    return None
+
+
+def _is_provider_grounded(provider: str, low: str) -> bool:
+    """Verifies an LLM-extracted provider against the supported allowlist and raw text/filename."""
+    prov_key = (provider or "").strip().lower()
+    if not prov_key or prov_key == "other":
+        return False
+    if prov_key not in _PROVIDER_PATTERN_MAP:
+        return False
+    if prov_key == "yatri sathi" and _is_yatri_sathi_signature(low):
+        return True
+    return bool(_PROVIDER_PATTERN_MAP[prov_key].search(low))
 
 
 def apply_guardrails(doc: ClaimDocument, doc_text: str, filename: str = "") -> ClaimDocument:
@@ -147,52 +194,20 @@ def apply_guardrails(doc: ClaimDocument, doc_text: str, filename: str = "") -> C
     low = (doc_text + " " + filename).lower()
 
     # 1. Ground Truth Provider Verification & Hallucination Correction
-    provider_grounded = False
-    if doc.provider and doc.provider.lower() != "other":
-        prov_key = doc.provider.lower()
-        if prov_key == "jiofiber":
-            provider_grounded = "jio" in low or "reliance" in low or "pt0000" in low
-        elif prov_key == "snap-e cabs":
-            provider_grounded = "snap" in low or "ecoride" in low
-        elif prov_key == "yatri sathi":
-            provider_grounded = "yatri" in low or "wbtidcl" in low
-        elif prov_key == "infu rides":
-            provider_grounded = "infu" in low
-        elif prov_key in low:
-            provider_grounded = True
+    provider_grounded = _is_provider_grounded(doc.provider, low)
 
-    # If provider was hallucinated or missing, enforce ground truth from text
+    # If provider was hallucinated, ungrounded, or missing, enforce ground truth from text
     if not provider_grounded or doc.provider in (None, "", "Other"):
-        if "rapido" in low or "roppen" in low or "rd179" in low:
-            doc.provider = "Rapido"
-        elif "uber" in low:
-            doc.provider = "Uber"
-        elif "ola" in low or "ani technologies" in low:
-            doc.provider = "Ola"
-        elif (
-            "yatri sathi" in low
-            or "yatrisathi" in low
-            or "wbtidcl" in low
-            or "moving tech" in low
-            or ("rides taken on" in low and "vehicle number" in low and "ride id" in low)
-        ):
-            doc.provider = "Yatri Sathi"
-        elif "indrive" in low or "indriver" in low:
-            doc.provider = "inDrive"
-        elif "snap-e" in low or "snape" in low or "ecoride" in low:
-            doc.provider = "Snap-E Cabs"
-        elif "infu" in low:
-            doc.provider = "Infu Rides"
-        elif "jio" in low or "reliance jio" in low or "pt0000" in low:
-            doc.provider = "JioFiber"
-        elif "airtel" in low or "bharti airtel" in low:
-            doc.provider = "Airtel"
-        elif "act fibernet" in low or "act" in low:
-            doc.provider = "ACT"
-        elif "bsnl" in low:
-            doc.provider = "BSNL"
-        elif "hathway" in low:
-            doc.provider = "Hathway"
+        detected = _detect_known_provider(low)
+        if detected:
+            doc.provider, doc.category = detected
+        elif not provider_grounded and doc.provider not in (None, "", "Other"):
+            logger.warning(
+                "Guardrail correction: Ungrounded provider '%s' reset to 'Other' for %s",
+                doc.provider,
+                filename or "<text>",
+            )
+            doc.provider = "Other"
 
     # 2. Strict Category Consistency
     # Commute providers (Rapido, Uber, Ola, etc.) can NEVER be classified as broadband
@@ -260,56 +275,12 @@ def apply_guardrails(doc: ClaimDocument, doc_text: str, filename: str = "") -> C
 def fallback_rule_based_parse(doc_text: str, filename: str = "") -> ClaimDocument:
     """Deterministic rule-based extractor used when Ollama local LLM service is offline."""
     low = (doc_text + " " + filename).lower()
-    prov = "Other"
-    cat = "commute"
-
-    if "rapido" in low or "rd179" in low:
-        prov = "Rapido"
-    elif "uber" in low:
-        prov = "Uber"
-    elif "ola" in low or "ani technologies" in low or "sukchar" in low:
-        prov = "Ola"
-    elif (
-        "yatri sathi" in low
-        or "yatrisathi" in low
-        or "wbtidcl" in low
-        or "moving tech" in low
-        or ("rides taken on" in low and "vehicle number" in low and "ride id" in low)
-    ):
-        prov = "Yatri Sathi"
-    elif "indrive" in low or "indriver" in low:
-        prov = "inDrive"
-    elif "snap-e" in low or "snape" in low or "ecoride" in low:
-        prov = "Snap-E Cabs"
-    elif "infu" in low:
-        prov = "Infu Rides"
-    elif "traker" in low or "trekker" in low:
-        prov = "Traker"
-    elif "blusmart" in low:
-        prov = "BluSmart"
-    elif "meru" in low:
-        prov = "Meru Cabs"
-    elif "mega cabs" in low or "megacabs" in low:
-        prov = "Mega Cabs"
-    elif "quick ride" in low or "quickride" in low:
-        prov = "Quick Ride"
-    elif "savaari" in low:
-        prov = "Savaari"
-    elif "jio" in low or "reliance jio" in low or "pt0000" in low:
-        prov = "JioFiber"
-        cat = "broadband"
-    elif "airtel" in low or "bharti airtel" in low:
-        prov = "Airtel"
-        cat = "broadband"
-    elif "bsnl" in low:
-        prov = "BSNL"
-        cat = "broadband"
-    elif "act fibernet" in low or "act" in low:
-        prov = "ACT"
-        cat = "broadband"
-    elif "hathway" in low:
-        prov = "Hathway"
-        cat = "broadband"
+    detected = _detect_known_provider(low)
+    if detected:
+        prov, cat = detected
+    else:
+        prov = "Other"
+        cat = "commute"
 
     # Invoice / Receipt ID
     inv = None

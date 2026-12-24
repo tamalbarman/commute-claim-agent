@@ -39,7 +39,7 @@ Every month, employees waste hours digging through Gmail for Uber invoices, down
 | **Commute & Rides** | **Uber** · **Ola** · **Yatri Sathi** · **Rapido** · **inDrive** · **Snap-E Cabs** |
 | **Broadband & Wi-Fi** | **JioFiber** · **Airtel Xstream** |
 
-*(Additional providers in the parser engine include BluSmart, Meru, Quick Ride, Savaari, ACT, BSNL, and Hathway.)*
+*(Broadband scanning is intentionally restricted to **JioFiber** and **Airtel** right now; additional providers are added one by one after verifying their official sender domains to protect user privacy.)*
 
 ---
 
@@ -88,6 +88,7 @@ flowchart LR
 ## Security & Privacy by Design
 
 - **Read-only Gmail scope** — ClaimPulse can never send, edit, or delete your emails.
+- **Strict sender-domain allowlist** — Gmail sync queries and header checks only inspect emails whose actual `From:` address (ignoring display names) matches an allowlisted provider domain (`uber.com`, `olacabs.com`, `rapido.bike`, `jio.com`, `airtel.in`, etc.).
 - **No password storage** — Authentication uses Google OAuth 2.0 with PKCE (`S256`) and CSRF `state` validation.
 - **Prompt-injection quarantine** — Untrusted receipt text is wrapped inside `<untrusted_receipt_text>` delimiters before any LLM call.
 - **Header-only API keys** — `GEMINI_API_KEY` is passed via `x-goog-api-key` header (never URL query strings).

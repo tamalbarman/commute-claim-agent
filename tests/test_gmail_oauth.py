@@ -202,6 +202,34 @@ class TestGmailOAuth(unittest.TestCase):
             self.assertEqual(result, b"%PDF-1.4\n...")
             self.assertEqual(mock_get.call_count, 2)
 
+    def test_is_allowed_sender_email_allowlist_and_spoofing_guard(self):
+        # Allowed exact & subdomain senders
+        self.assertTrue(oauth.is_allowed_sender_email("Uber Receipts <noreply@uber.com>"))
+        self.assertTrue(oauth.is_allowed_sender_email("receipts@email.uber.com", "commute"))
+        self.assertTrue(oauth.is_allowed_sender_email("Jio <billing@jio.com>", "broadband"))
+        self.assertTrue(oauth.is_allowed_sender_email("Airtel <ebill@airtel.in>", "broadband"))
+        self.assertTrue(oauth.is_allowed_sender_email("Airtel <noreply@mail.airtel.com>", "broadband"))
+
+        # Category isolation
+        self.assertFalse(oauth.is_allowed_sender_email("Jio <billing@jio.com>", "commute"))
+        self.assertFalse(oauth.is_allowed_sender_email("Uber <noreply@uber.com>", "broadband"))
+
+        # Blocked unrelated/unsupported providers and display-name spoofing
+        self.assertFalse(oauth.is_allowed_sender_email("ACT Fibernet <billing@actcorp.in>"))
+        self.assertFalse(oauth.is_allowed_sender_email("BSNL <ebill@bsnl.in>"))
+        self.assertFalse(oauth.is_allowed_sender_email("Amazon <auto-confirm@amazon.in>"))
+        self.assertFalse(oauth.is_allowed_sender_email('"Uber Support" <scammer@evil-uber.com>'))
+        self.assertFalse(oauth.is_allowed_sender_email("no-reply@uber.com.evil.org"))
+        self.assertFalse(oauth.is_allowed_sender_email("Uber <noreply@uber.com>, evil@attacker.com"))
+        self.assertFalse(oauth.is_allowed_sender_email("noreply@uber.com\r\nX-Injected: 1"))
+        self.assertFalse(oauth.is_allowed_sender_email(""))
+
+        # Authentication-Results spoofing guard
+        self.assertFalse(oauth.has_failed_email_auth({}))
+        self.assertFalse(oauth.has_failed_email_auth({"authentication-results": "mx.google.com; spf=pass dkim=pass dmarc=pass"}))
+        self.assertTrue(oauth.has_failed_email_auth({"authentication-results": "mx.google.com; dmarc=fail spf=softfail"}))
+        self.assertTrue(oauth.has_failed_email_auth({"authentication-results": "mx.google.com; spf=fail dkim=fail"}))
+
 
 if __name__ == "__main__":
     unittest.main()
