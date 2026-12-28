@@ -206,6 +206,48 @@ class TestServiceLayer(unittest.TestCase):
         self.assertEqual(res["discovered"], 1)
         self.assertEqual(res["saved"], 1)
 
+    def test_route_filter_and_weekend_export_and_cloud_llm_status(self) -> None:
+        ws = service_mod.get_workspace_paths("audit@example.com")
+        # 2026-12-18 = Friday, 2026-12-19 = Saturday
+        _insert_claim(
+            ws["db_path"], file_hash="r1", claim_date="2026-12-18", provider="Uber",
+            amount_inr=200.0, pickup="Salt Lake Sector V", drop="Park Street",
+        )
+        _insert_claim(
+            ws["db_path"], file_hash="r2", claim_date="2026-12-19", provider="Ola",
+            amount_inr=300.0, pickup="Howrah Station", drop="New Town",
+        )
+
+        # 1. Pickup/Drop query must not crash with TypeError
+        res = service_mod.query_claims_and_analytics(
+            user_email="audit@example.com",
+            start_date=date(2026, 12, 1),
+            end_date=date(2026, 12, 31),
+            pickup_query="Salt Lake",
+            drop_query="Park",
+        )
+        self.assertEqual(len(res["claims"]), 1)
+        self.assertEqual(res["claims"][0]["provider"], "Uber")
+
+        # 2. Export with schedule_mode="office_days" must exclude Saturday commute rides
+        _zip_b, _xlsx_b, csv_b, _count = service_mod.export_claim_package(
+            user_email="audit@example.com",
+            claim_ids=None,
+            start_date=date(2026, 12, 1),
+            end_date=date(2026, 12, 31),
+            schedule_mode="office_days",
+        )
+        csv_text = csv_b.decode("utf-8")
+        self.assertIn("Uber", csv_text)
+        self.assertNotIn("Ola", csv_text)
+
+        # 3. check_cloud_llm_status must expose "configured" key matching "online"
+        from src.extractor import check_cloud_llm_status
+        with patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"}, clear=False):
+            status = check_cloud_llm_status()
+            self.assertTrue(status["configured"])
+            self.assertTrue(status["online"])
+
 
 if __name__ == "__main__":
     unittest.main()

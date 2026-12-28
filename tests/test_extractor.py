@@ -164,6 +164,44 @@ class TestExtractor(unittest.TestCase):
         self.assertEqual(doc.pickup, "Howrah Junction Station")
         self.assertEqual(doc.drop, "Ecospace Business Park, New Town")
 
+    def test_multiline_timestamp_addresses_and_company_office_filtered(self):
+        doc_text = (
+            "Uber India Systems Pvt Ltd, 12th Floor, Outer Ring Road, Bengaluru, 560103\n"
+            "From: 2026-12-17\n"
+            "To: 2026-12-17\n"
+            "Total: ₹290.00\n"
+            "09:10 AM\n"
+            "Tower B, DLF IT Park\n"
+            "New Town, Kolkata 700156\n"
+            "09:42 AM\n"
+            "14 Park Street, Near Maidan Metro\n"
+            "Kolkata 700016\n"
+        )
+        doc = fallback_rule_based_parse(doc_text, filename="uber_multiline.pdf")
+        self.assertIn("DLF IT Park", doc.pickup or "")
+        self.assertIn("700156", doc.pickup or "")
+        self.assertIn("Park Street", doc.drop or "")
+        self.assertIn("700016", doc.drop or "")
+
+    def test_smart_hybrid_escalates_when_commute_route_missing(self):
+        from unittest.mock import patch
+        from src.extractor import ClaimDocument, smart_hybrid_parse
+
+        doc_text = "Uber Trip Receipt\nDate: 18 Dec 2026\nTotal: ₹199.00\n"
+        llm_result = ClaimDocument(
+            category="commute",
+            provider="Uber",
+            claim_date="2026-12-18",
+            amount_inr=199.0,
+            pickup="Salt Lake Sector V",
+            drop="Park Street",
+        )
+        with patch("src.extractor.parse_document_text", return_value=llm_result) as mock_llm:
+            out = smart_hybrid_parse(doc_text, filename="uber_no_route.pdf")
+            mock_llm.assert_called_once()
+            self.assertEqual(out.pickup, "Salt Lake Sector V")
+            self.assertEqual(out.drop, "Park Street")
+
 
 if __name__ == "__main__":
     unittest.main()

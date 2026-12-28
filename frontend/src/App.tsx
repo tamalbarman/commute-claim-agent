@@ -488,6 +488,13 @@ export default function App() {
         start_date: startDate,
         end_date: endDate,
         claim_ids: Array.from(selectedIds),
+        category,
+        provider,
+        pickup,
+        drop,
+        schedule_mode: scheduleMode,
+        direction,
+        search,
       });
       showToast(`Downloaded ${fmt.toUpperCase()} export`);
     } catch (err) {
@@ -2063,11 +2070,31 @@ export default function App() {
                               {c.category}
                             </span>
                           </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate tabular-nums">
-                            {c.claim_date}
-                            {c.ride_time ? ` · ${c.ride_time}` : ''}
-                            {c.pickup || c.drop ? ` · ${c.pickup || '—'} → ${c.drop || '—'}` : ''}
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 tabular-nums">
+                            <span>{c.claim_date}</span>
+                            {c.ride_time && <span>· {c.ride_time}</span>}
+                            {c.trip_direction && c.trip_direction !== '-' && (
+                              <span className="inline-flex rounded bg-slate-100 px-1 py-0 text-[10px] font-semibold text-slate-600 dark:bg-white/10 dark:text-slate-300">
+                                {c.trip_direction}
+                              </span>
+                            )}
                           </div>
+                          {(c.pickup || c.drop) ? (
+                            <div
+                              title={`${c.pickup || 'Not detected'} → ${c.drop || 'Not detected'}`}
+                              className="mt-1 flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300 min-w-0"
+                            >
+                              <span className="truncate font-medium">{c.pickup || '—'}</span>
+                              <ArrowRight className="h-3 w-3 shrink-0 text-slate-400" />
+                              <span className="truncate">{c.drop || '—'}</span>
+                            </div>
+                          ) : (
+                            c.category === 'commute' && (
+                              <div className="mt-1 text-[10px] text-amber-600/90 dark:text-amber-400/90">
+                                Address not detected — click Expand to inspect
+                              </div>
+                            )
+                          )}
                         </div>
                         <div className="text-right shrink-0">
                           <div className="text-[14px] font-bold tracking-tight tabular-nums text-[#0d1117] dark:text-white">
@@ -2457,10 +2484,17 @@ export default function App() {
                                 </div>
 
                                 {(c.pickup || c.drop) ? (
-                                  <div className="mt-1 flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300 min-w-0">
-                                    <span className="truncate font-medium">{c.pickup || '—'}</span>
+                                  <div
+                                    title={`${c.pickup || 'Not detected'} → ${c.drop || 'Not detected'}`}
+                                    className="mt-1 flex flex-wrap items-center gap-x-1 gap-y-0.5 text-[11px] leading-snug text-slate-600 dark:text-slate-300 min-w-0"
+                                  >
+                                    <span className="font-medium break-words">{c.pickup || '—'}</span>
                                     <ArrowRight className="h-3 w-3 shrink-0 text-slate-400" />
-                                    <span className="truncate">{c.drop || '—'}</span>
+                                    <span className="break-words">{c.drop || '—'}</span>
+                                  </div>
+                                ) : c.category === 'commute' ? (
+                                  <div className="mt-1 text-[10px] text-amber-600/90 dark:text-amber-400/90">
+                                    Address not detected — click Expand to inspect
                                   </div>
                                 ) : (
                                   c.source_file && (

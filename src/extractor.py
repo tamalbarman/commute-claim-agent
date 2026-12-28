@@ -448,32 +448,123 @@ def _clean_location(raw: str | None) -> str | None:
         return None
     if re.fullmatch(r"\d{1,2}:\d{2}(?:\s*(?:AM|PM))?", cleaned, re.I):
         return None
-    low = cleaned.lower()
-    if low in ("customer", "passenger", "support", "invoice", "receipt", "unknown", "na", "n/a"):
+    # Reject bare dates, phone numbers, or numeric-only tokens caught by generic From/To labels
+    if re.fullmatch(r"\d{1,4}[/-]\d{1,2}[/-]\d{1,4}", cleaned):
         return None
-    return cleaned[:120]
+    if re.fullmatch(r"(?:\d{1,2}\s+)?[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{2,4}", cleaned):
+        return None
+    if re.fullmatch(r"[\d\s+\-()]+", cleaned):
+        return None
+    low = cleaned.lower()
+    if low in ("customer", "passenger", "support", "invoice", "receipt", "unknown", "na", "n/a", "none", "null"):
+        return None
+    if re.match(r"^(?:gstin|cin|pan|invoice|receipt|bill\s+no|subject|email-date)\b", low):
+        return None
+    return cleaned[:180]
+
+
+_NON_ADDR_LINE_RE = re.compile(
+    r"^(?:pick[\s\-]?up|drop[\s\-]?(?:off)?|destination|source|origin|from|to|date|time|ride\s+id|"
+    r"invoice|receipt|bill|gstin?|cgst|sgst|igst|tax|total|fare|amount|paid|payment|driver|captain|"
+    r"vehicle|distance|duration|subject|email-date|receipt-link|note:|disclaimer|summary|trip\s+id)\b",
+    re.I,
+)
+_TIME_ONLY_RE = re.compile(r"^\d{1,2}:\d{2}\s*(?:AM|PM)$", re.I)
+_INLINE_TIME_RE = re.compile(r"^\d{1,2}:\d{2}\s*(?:AM|PM)\s+(.{5,180})$", re.I)
+_COMPANY_OFFICE_RE = re.compile(
+    r"\b(?:pvt\.?\s*ltd|private\s+limited|limited\b|llp\b|registered\s+office|corporate\s+office|"
+    r"head\s+office|ani\s+technologies|roppen\s+transportation|uber\s+india\s+systems|"
+    r"moving\s+tech\s+innovations|gstin|cin\s*:)\b",
+    re.I,
+)
+
+
+def _is_company_office_address(text: str) -> bool:
+    return bool(_COMPANY_OFFICE_RE.search(text or ""))
+
+
+def _collect_multiline_address(lines: list[str], start_idx: int, initial: str | None = None) -> str | None:
+    """Joins up to 3 wrapped address lines starting at start_idx until hitting a label, time, or amount."""
+    parts: list[str] = []
+    if initial and initial.strip():
+        parts.append(initial.strip())
+    idx = start_idx
+    while idx < len(lines) and len(parts) < 3:
+        ln = lines[idx].strip()
+        if not ln:
+            break
+        if _TIME_ONLY_RE.match(ln) or _INLINE_TIME_RE.match(ln):
+            break
+        if _NON_ADDR_LINE_RE.match(ln):
+            break
+        if re.search(r"^(?:₹|inr\b|rs\.?\s*\d)", ln, re.I):
+            break
+        if parts and len(" ".join(parts)) + len(ln) > 220:
+            break
+        if parts:
+            prev = parts[-1]
+            # Stop if the previous line already looks complete (ends with PIN/India) unless continuation starts lowercase/PIN
+            if re.search(r"(?:\b\d{6}\b|\bindia\b)\s*$", prev, re.I) and not re.match(r"^(?:india|\d{6}|[a-z])", ln):
+                break
+        parts.append(ln)
+        idx += 1
+    if not parts:
+        return None
+    joined = ", ".join(p.rstrip(" ,") for p in parts if p.strip())
+    joined = re.sub(r",\s*,+", ", ", joined)
+    return _clean_location(joined)
 
 
 def _extract_route_locations(doc_text: str) -> tuple[str | None, str | None]:
     """Extracts start (pickup) and end (drop/destination) locations from ride receipts."""
     pickup: str | None = None
     drop: str | None = None
+    lines = [ln.strip() for ln in doc_text.splitlines() if ln.strip()]
 
-    m_pickup = re.search(
-        r"(?:^|\n)\s*(?:pick[\s\-]?up(?:\s+location|\s+address|\s+point)?|picked\s+up\s+(?:at|from)|boarding(?:\s+point|\s+location)?|source(?:\s+location|\s+address)?|from(?:\s+location)?|origin|start(?:\s+location)?)\s*(?:[:\-–]\s*|\n\s*)([^\n\r]{3,140})",
-        doc_text,
+    # Pass 1: Explicit ride pickup/drop labels (prioritized over bare From/To)
+    explicit_pickup_re = re.compile(
+        r"^(?:pick[\s\-]?up(?:\s+location|\s+address|\s+point)?|picked\s+up\s+(?:at|from)|boarding(?:\s+point|\s+location)?|source(?:\s+location|\s+address)?|origin|start(?:\s+location)?)\s*(?:[:\-–]\s*(.*)|$)",
         re.I,
     )
-    if m_pickup:
-        pickup = _clean_location(m_pickup.group(1))
-
-    m_drop = re.search(
-        r"(?:^|\n)\s*(?:drop[\s\-]?(?:off)?(?:\s+location|\s+address|\s+point)?|dropped\s+(?:off\s+)?at|destination(?:\s+location|\s+address)?|to(?:\s+location)?|end(?:\s+location)?)\s*(?:[:\-–]\s*|\n\s*)([^\n\r]{3,140})",
-        doc_text,
+    explicit_drop_re = re.compile(
+        r"^(?:drop[\s\-]?(?:off)?(?:\s+location|\s+address|\s+point)?|dropped\s+(?:off\s+)?at|destination(?:\s+location|\s+address)?|end(?:\s+location)?)\s*(?:[:\-–]\s*(.*)|$)",
         re.I,
     )
-    if m_drop:
-        drop = _clean_location(m_drop.group(1))
+    for idx, ln in enumerate(lines):
+        if not pickup:
+            m = explicit_pickup_re.match(ln)
+            if m:
+                rest = (m.group(1) or "").strip()
+                cand = _collect_multiline_address(lines, idx + 1, initial=rest or None)
+                if cand and not _is_company_office_address(cand):
+                    pickup = cand
+        if not drop:
+            m = explicit_drop_re.match(ln)
+            if m:
+                rest = (m.group(1) or "").strip()
+                cand = _collect_multiline_address(lines, idx + 1, initial=rest or None)
+                if cand and not _is_company_office_address(cand):
+                    drop = cand
+
+    # Pass 1b: Bare "From:" / "To:" only when value looks like a real location (not header/company/date)
+    if not pickup or not drop:
+        bare_from_re = re.compile(r"^from(?:\s+location)?\s*(?:[:\-–]\s*(.*)|$)", re.I)
+        bare_to_re = re.compile(r"^to(?:\s+location)?\s*(?:[:\-–]\s*(.*)|$)", re.I)
+        for idx, ln in enumerate(lines):
+            if not pickup:
+                m = bare_from_re.match(ln)
+                if m:
+                    rest = (m.group(1) or "").strip()
+                    cand = _collect_multiline_address(lines, idx + 1, initial=rest or None)
+                    if cand and not _is_company_office_address(cand) and ("," in cand or len(cand.split()) >= 2):
+                        pickup = cand
+            if not drop:
+                m = bare_to_re.match(ln)
+                if m:
+                    rest = (m.group(1) or "").strip()
+                    cand = _collect_multiline_address(lines, idx + 1, initial=rest or None)
+                    if cand and not _is_company_office_address(cand) and ("," in cand or len(cand.split()) >= 2):
+                        drop = cand
 
     # Fallback 1: "Route: Place A -> Place B" or "Place A → Place B"
     if not pickup or not drop:
@@ -489,67 +580,64 @@ def _extract_route_locations(doc_text: str) -> tuple[str | None, str | None]:
                 pickup = pickup or cand_a
                 drop = drop or cand_b
 
-    # Fallback 2: Timestamp-prefixed address lines (e.g. Uber: "5:29 PM\n<Pickup>" OR "5:29 PM <Pickup>")
+    # Fallback 2: Timestamp-prefixed address lines (e.g. Uber/Yatri Sathi: "5:29 PM\n<Multi-line Pickup>" OR "5:29 PM <Pickup>")
     if not pickup or not drop:
-        lines = [ln.strip() for ln in doc_text.splitlines() if ln.strip()]
-        time_re = re.compile(r"^\d{1,2}:\d{2}\s*(?:AM|PM)$", re.I)
-        inline_time_re = re.compile(r"^\d{1,2}:\d{2}\s*(?:AM|PM)\s+(.{5,140})$", re.I)
         timed_locs: list[str] = []
         for idx, ln in enumerate(lines):
-            m_inline = inline_time_re.match(ln)
+            m_inline = _INLINE_TIME_RE.match(ln)
             if m_inline:
-                cand = m_inline.group(1).strip()
-                if any(c.isalpha() for c in cand):
-                    cleaned = _clean_location(cand)
-                    if cleaned:
+                cand_raw = m_inline.group(1).strip()
+                if any(c.isalpha() for c in cand_raw):
+                    cleaned = _collect_multiline_address(lines, idx + 1, initial=cand_raw)
+                    if cleaned and not _is_company_office_address(cleaned):
                         timed_locs.append(cleaned)
                 continue
-            if time_re.match(ln) and idx + 1 < len(lines):
+            if _TIME_ONLY_RE.match(ln) and idx + 1 < len(lines):
                 nxt = lines[idx + 1]
-                if not time_re.match(nxt) and len(nxt) >= 5 and any(c.isalpha() for c in nxt):
-                    cleaned = _clean_location(nxt)
-                    if cleaned:
+                if not _TIME_ONLY_RE.match(nxt) and len(nxt) >= 5 and any(c.isalpha() for c in nxt):
+                    cleaned = _collect_multiline_address(lines, idx + 1)
+                    if cleaned and not _is_company_office_address(cleaned):
                         timed_locs.append(cleaned)
         if len(timed_locs) >= 2:
             pickup = pickup or timed_locs[0]
             drop = drop or timed_locs[-1]
 
-    # Fallback 3: Multi-comma address lines (e.g. Rapido receipts) with wrapped-line merging
+    # Fallback 3: Multi-comma address lines (e.g. Rapido receipts) with city-agnostic wrapped-line merging
     if not pickup or not drop:
-        lines = [ln.strip() for ln in doc_text.splitlines() if ln.strip()]
-        skip_words = (
-            "document", "invoice", "rapido", "uber", "ola", "commission",
-            "passenger", "issued", "selected price", "estimate", "gst",
-            "tax", "disclaimer", "http", "support", "note:",
+        skip_line_re = re.compile(
+            r"\b(?:tax\s+invoice|invoice\s+no|document\s+id|issued\s+on|selected\s+price|"
+            r"estimate|commission|disclaimer|https?://|support@|note:)\b",
+            re.I,
         )
         cont_start_re = re.compile(
-            r"^(?:twp\b|township\b|kolkata\b|west\s*bengal\b|bengal\b|india\b|\d{6}\b|[a-z])",
+            r"^(?:india\b|\d{6}\b|[a-z]|sector\b|phase\b|block\b|floor\b|road\b|rd\b|street\b|st\b|west\b|east\b|north\b|south\b)",
             re.I,
         )
         incomplete_end_re = re.compile(
-            r"(?:,|east\s+kolkata|kolkata,\s*west|\bwest|\broad|\brd|\bsector|\bphase)$",
+            r"(?:,|[-–—]|\b(?:road|rd|street|st|lane|avenue|ave|sector|phase|block|plot|nagar|colony|park|west|east|north|south|township|twp))$",
             re.I,
         )
         merged_addrs: list[str] = []
         for ln in lines:
-            low = ln.lower()
-            if any(w in low for w in skip_words):
+            if skip_line_re.search(ln) or _is_company_office_address(ln) or _NON_ADDR_LINE_RE.match(ln):
+                continue
+            if _TIME_ONLY_RE.match(ln) or _INLINE_TIME_RE.match(ln):
                 continue
             is_continuation = bool(
                 merged_addrs
                 and (cont_start_re.match(ln) or incomplete_end_re.search(merged_addrs[-1]))
                 and len(merged_addrs[-1]) + len(ln) < 240
-                and not re.match(r"^\d{1,2}:\d{2}\s*(?:AM|PM)$", ln, re.I)
+                and not re.search(r"^(?:₹|inr\b|rs\.?\s*\d)", ln, re.I)
             )
             if is_continuation and (
-                ln.count(",") >= 1 or re.search(r"\b(?:india|\d{6}|bengal)\b", low)
+                ln.count(",") >= 1 or re.search(r"\b(?:india|\d{6}|state|nagar|road|rd|street|colony|bengal|maharashtra|karnataka|delhi|tamil|telangana|gujarat|kerala)\b", ln, re.I)
             ):
                 merged_addrs[-1] = f"{merged_addrs[-1].rstrip(' ,')}, {ln.lstrip(' ,')}"
                 continue
-            if ln.count(",") >= 2 and 12 <= len(ln) <= 180:
+            if ln.count(",") >= 2 and 12 <= len(ln) <= 200:
                 merged_addrs.append(ln)
 
-        addr_lines = [c for a in merged_addrs if (c := _clean_location(a))]
+        addr_lines = [c for a in merged_addrs if (c := _clean_location(a)) and not _is_company_office_address(c)]
         if len(addr_lines) >= 2:
             # Rapido invoice PDFs list the Drop/Destination address BEFORE the Pickup address.
             if "rapido" in doc_text.lower():
@@ -626,12 +714,12 @@ def check_cloud_llm_status() -> dict:
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if gemini_key:
         model = os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
-        return {"online": True, "provider": "Gemini", "model": model}
+        return {"online": True, "configured": True, "provider": "Gemini", "model": model}
     groq_key = os.environ.get("GROQ_API_KEY", "").strip()
     if groq_key:
         model = os.environ.get("GROQ_MODEL", DEFAULT_GROQ_MODEL).strip() or DEFAULT_GROQ_MODEL
-        return {"online": True, "provider": "Groq", "model": model}
-    return {"online": False, "provider": None, "model": None}
+        return {"online": True, "configured": True, "provider": "Groq", "model": model}
+    return {"online": False, "configured": False, "provider": None, "model": None}
 
 
 def parse_document_text(doc_text: str, filename: str = "") -> ClaimDocument:
@@ -704,10 +792,12 @@ def smart_hybrid_parse(doc_text: str, filename: str = "") -> ClaimDocument:
         doc_text,
         filename=filename,
     )
+    route_ready = rule_doc.category != "commute" or (bool(rule_doc.pickup) and bool(rule_doc.drop))
     if (
         rule_doc.provider not in ("Other", "Unknown", "")
         and rule_doc.amount_inr > 0
         and rule_doc.claim_date is not None
+        and route_ready
     ):
         logger.info("Smart Hybrid: resolved %s via fast rule engine (skipping LLM).", filename or rule_doc.provider)
         return rule_doc

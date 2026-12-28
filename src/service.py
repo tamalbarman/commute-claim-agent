@@ -454,7 +454,11 @@ def query_claims_and_analytics(
         filtered = [r for r in filtered if str(r.get("provider", "")).lower() == provider.lower()]
 
     if pickup_query or drop_query:
-        filtered = filter_claims_by_route(filtered, pickup_query=pickup_query, drop_query=drop_query)
+        filtered = filter_claims_by_route(
+            filtered,
+            from_terms=[pickup_query] if pickup_query else None,
+            to_terms=[drop_query] if drop_query else None,
+        )
 
     if schedule_mode and schedule_mode != "all":
         filtered = filter_claims_by_schedule_type(filtered, mode=schedule_mode)
@@ -533,7 +537,11 @@ def query_claims_and_analytics(
     if provider and provider != "all":
         prev_filtered = [r for r in prev_filtered if str(r.get("provider", "")).lower() == provider.lower()]
     if pickup_query or drop_query:
-        prev_filtered = filter_claims_by_route(prev_filtered, pickup_query=pickup_query, drop_query=drop_query)
+        prev_filtered = filter_claims_by_route(
+            prev_filtered,
+            from_terms=[pickup_query] if pickup_query else None,
+            to_terms=[drop_query] if drop_query else None,
+        )
     if schedule_mode and schedule_mode != "all":
         prev_filtered = filter_claims_by_schedule_type(prev_filtered, mode=schedule_mode)
     prev_total_spend = round(
@@ -769,8 +777,15 @@ def export_claim_package(
     claim_ids: list[str] | None,
     start_date: date,
     end_date: date,
+    category: str = "all",
+    provider: str = "all",
+    pickup_query: str = "",
+    drop_query: str = "",
+    schedule_mode: str = "all",
+    direction: str = "all",
+    search: str = "",
 ) -> tuple[bytes, bytes, bytes, int]:
-    """Builds ZIP, XLSX, and CSV bytes for either selected claim IDs or full date window."""
+    """Builds ZIP, XLSX, and CSV bytes for either selected claim IDs or the filtered date window."""
     workspace = get_workspace_paths(user_email)
     trashed = _get_deleted_hashes(workspace["db_path"])
     all_raw = [
@@ -783,6 +798,34 @@ def export_claim_package(
     if claim_ids:
         wanted = set(claim_ids)
         filtered = [r for r in filtered if (r.get("file_hash") or "") in wanted]
+    else:
+        if category and category != "all":
+            filtered = [r for r in filtered if str(r.get("category", "")).lower() == category.lower()]
+        if provider and provider != "all":
+            filtered = [r for r in filtered if str(r.get("provider", "")).lower() == provider.lower()]
+        if pickup_query or drop_query:
+            filtered = filter_claims_by_route(
+                filtered,
+                from_terms=[pickup_query] if pickup_query else None,
+                to_terms=[drop_query] if drop_query else None,
+            )
+        if schedule_mode and schedule_mode != "all":
+            filtered = filter_claims_by_schedule_type(filtered, mode=schedule_mode)
+        if direction and direction != "all":
+            filtered = [
+                r for r in filtered if str(r.get("trip_direction", "")).lower() == direction.lower()
+            ]
+        if search.strip():
+            needle = search.strip().lower()
+            filtered = [
+                r
+                for r in filtered
+                if needle in str(r.get("provider", "")).lower()
+                or needle in str(r.get("invoice_id", "")).lower()
+                or needle in str(r.get("pickup") or r.get("details_a") or "").lower()
+                or needle in str(r.get("drop") or r.get("details_b") or "").lower()
+                or needle in str(r.get("source_file", "")).lower()
+            ]
 
     return build_claim_zip_bytes(
         claims=filtered,

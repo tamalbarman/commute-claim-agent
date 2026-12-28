@@ -90,7 +90,18 @@ export const api = {
 
   async exportPackage(
     fmt: 'zip' | 'xlsx' | 'csv' | 'pdf',
-    payload: { start_date: string; end_date: string; claim_ids: string[] }
+    payload: {
+      start_date: string;
+      end_date: string;
+      claim_ids: string[];
+      category?: string;
+      provider?: string;
+      pickup?: string;
+      drop?: string;
+      schedule_mode?: string;
+      direction?: string;
+      search?: string;
+    }
   ) {
     const res = await fetch(`${API_BASE}/api/export/${fmt}`, {
       method: 'POST',

@@ -236,6 +236,13 @@ class ExportRequest(BaseModel):
     start_date: date
     end_date: date
     claim_ids: list[str] = Field(default_factory=list)
+    category: str = "all"
+    provider: str = "all"
+    pickup: str = ""
+    drop: str = ""
+    schedule_mode: str = "all"
+    direction: str = "all"
+    search: str = ""
 
 
 class DeleteClaimsRequest(BaseModel):
@@ -571,6 +578,13 @@ def export_claims(
             user_email=sess.get("email"),
             start_date=payload.start_date,
             end_date=payload.end_date,
+            category=payload.category,
+            provider=payload.provider,
+            pickup_query=payload.pickup,
+            drop_query=payload.drop,
+            schedule_mode=payload.schedule_mode,
+            direction=payload.direction,
+            search=payload.search,
         )
         if payload.claim_ids:
             wanted = set(payload.claim_ids)
@@ -596,6 +610,13 @@ def export_claims(
         claim_ids=payload.claim_ids or None,
         start_date=payload.start_date,
         end_date=payload.end_date,
+        category=payload.category,
+        provider=payload.provider,
+        pickup_query=payload.pickup,
+        drop_query=payload.drop,
+        schedule_mode=payload.schedule_mode,
+        direction=payload.direction,
+        search=payload.search,
     )
     if fmt == "zip":
         return StreamingResponse(
