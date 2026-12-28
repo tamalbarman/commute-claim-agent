@@ -181,15 +181,27 @@ class TestReporter(unittest.TestCase):
 
     def test_filter_claims_by_schedule_type(self):
         claims = [
-            {"date": "2026-12-18", "ride_time": "10:00 AM"},  # Friday
-            {"date": "2026-12-19", "ride_time": "09:30 PM"},  # Saturday late night
-            {"date": "2026-12-17", "ride_time": "11:15 PM"},  # Thursday late night
+            {"date": "2026-12-18", "category": "commute", "ride_time": "10:00 AM"},  # Friday
+            {"date": "2026-12-19", "category": "commute", "ride_time": "09:30 PM"},  # Saturday late night
+            {"date": "2026-12-20", "category": "commute", "ride_time": "11:00 AM"},  # Sunday
+            {"date": "2026-12-19", "category": "broadband", "ride_time": "-"},       # Saturday broadband (kept)
+            {"date": "2026-12-17", "category": "commute", "ride_time": "11:15 PM"},  # Thursday late night
         ]
         office_only = filter_claims_by_schedule_type(claims, "Office Days (Mon–Fri)")
-        self.assertEqual([c["date"] for c in office_only], ["2026-12-18", "2026-12-17"])
+        self.assertEqual([c["date"] for c in office_only], ["2026-12-18", "2026-12-19", "2026-12-17"])
+        self.assertEqual([c["category"] for c in office_only], ["commute", "broadband", "commute"])
+
+        # Slug values sent by the React frontend must behave identically
+        office_slug = filter_claims_by_schedule_type(claims, "office_days")
+        self.assertEqual(len(office_slug), 3)
 
         late_only = filter_claims_by_schedule_type(claims, "Late-Night (≥ 8 PM)")
         self.assertEqual([c["date"] for c in late_only], ["2026-12-19", "2026-12-17"])
+        late_slug = filter_claims_by_schedule_type(claims, "late_night")
+        self.assertEqual([c["date"] for c in late_slug], ["2026-12-19", "2026-12-17"])
+
+        all_days = filter_claims_by_schedule_type(claims, "all")
+        self.assertEqual(len(all_days), 5)
 
 
 if __name__ == "__main__":

@@ -29,6 +29,7 @@ import {
   Lock,
   LogOut,
   MapPin,
+  Maximize2,
   Moon,
   Receipt,
   RefreshCw,
@@ -147,7 +148,7 @@ export default function App() {
   const [category, setCategory] = useState('all');
   const [provider, setProvider] = useState('all');
   const [direction, setDirection] = useState('all');
-  const [scheduleMode, setScheduleMode] = useState('all');
+  const [scheduleMode, setScheduleMode] = useState('office_days');
   const [pickup, setPickup] = useState('');
   const [drop, setDrop] = useState('');
   const [search, setSearch] = useState('');
@@ -522,7 +523,7 @@ export default function App() {
     setCategory('all');
     setProvider('all');
     setDirection('all');
-    setScheduleMode('all');
+    setScheduleMode('office_days');
     setPickup('');
     setDrop('');
     setSearch('');
@@ -1964,26 +1965,37 @@ export default function App() {
           {/* Curated Recent Activity Preview (Home — Apple Wallet calm) */}
           {activeNav === 'overview' && (
             <section className="fintech-card overflow-hidden">
-              <div className="px-5 sm:px-6 py-4 border-b border-black/[0.05] dark:border-white/[0.06] flex items-center justify-between gap-3">
+              <div className="px-5 sm:px-6 py-4 border-b border-black/[0.05] dark:border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-[15px] font-bold text-[#0d1117] dark:text-white">
                     Recent Activity
                   </h2>
                   <p className="text-xs text-slate-400 mt-0.5">
                     {claims.length > 0
-                      ? `Latest ${Math.min(6, claims.length)} of ${claims.length} synced receipts`
+                      ? `Latest ${Math.min(6, claims.length)} of ${claims.length} synced receipts${scheduleMode === 'office_days' ? ' · Weekends excluded' : ''}`
                       : 'Your synced rides & broadband bills will appear here'}
                   </p>
                 </div>
                 {claims.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setActiveNav('claims')}
-                    className="inline-flex items-center gap-1 rounded-full bg-slate-900/[0.045] dark:bg-white/[0.08] px-3 py-1.5 text-xs font-semibold text-[#0d1117] dark:text-white hover:bg-slate-900/[0.08] dark:hover:bg-white/[0.14] transition shrink-0"
-                  >
-                    See all
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <label className="inline-flex items-center gap-1.5 rounded-full bg-slate-900/[0.04] dark:bg-white/[0.06] px-3 py-1.5 text-xs font-semibold text-[#0d1117] dark:text-slate-200 cursor-pointer hover:bg-slate-900/[0.08] dark:hover:bg-white/[0.12] transition">
+                      <input
+                        type="checkbox"
+                        checked={allSelected}
+                        onChange={toggleAll}
+                        className="h-3.5 w-3.5 rounded border-slate-300 text-[#0d1117] focus:ring-[#0d1117]"
+                      />
+                      Select all
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setActiveNav('claims')}
+                      className="inline-flex items-center gap-1 rounded-full bg-slate-900/[0.045] dark:bg-white/[0.08] px-3 py-1.5 text-xs font-semibold text-[#0d1117] dark:text-white hover:bg-slate-900/[0.08] dark:hover:bg-white/[0.14] transition shrink-0"
+                    >
+                      See all
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -2016,12 +2028,25 @@ export default function App() {
                 <div className="divide-y divide-black/[0.04] dark:divide-white/[0.05]">
                   {claims.slice(0, 6).map((c) => {
                     const gst = c.cgst_inr + c.sgst_inr + c.igst_inr;
+                    const checked = selectedIds.has(c.id);
                     return (
                       <div
                         key={c.id}
-                        onClick={() => setActiveClaim(c)}
-                        className="group flex items-center gap-3.5 sm:gap-4 px-5 sm:px-6 py-3.5 cursor-pointer hover:bg-[#f9fafb] dark:hover:bg-white/[0.03] active:bg-slate-100/70 transition"
+                        onClick={() => toggleOne(c.id)}
+                        className={`group flex items-center gap-3 sm:gap-4 px-5 sm:px-6 py-3.5 cursor-pointer transition active:bg-slate-100/70 ${
+                          checked
+                            ? 'bg-emerald-50/45 dark:bg-emerald-500/[0.08]'
+                            : 'hover:bg-[#f9fafb] dark:hover:bg-white/[0.03]'
+                        }`}
                       >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleOne(c.id)}
+                          onClick={(e) => e.stopPropagation()}
+                          aria-label={`Select ${c.provider} receipt on ${c.claim_date}`}
+                          className="h-4 w-4 rounded border-slate-300 text-[#0d1117] focus:ring-[#0d1117] shrink-0"
+                        />
                         <BrandLogo provider={c.provider} size="md" />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
@@ -2054,7 +2079,19 @@ export default function App() {
                             </div>
                           )}
                         </div>
-                        <ChevronRight className="hidden sm:block h-4 w-4 text-slate-300 group-hover:text-[#0d1117] group-hover:translate-x-0.5 dark:group-hover:text-white transition shrink-0" />
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setActiveClaim(c);
+                          }}
+                          title="View bill details"
+                          aria-label={`View ${c.provider} bill`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-black/[0.08] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#0d1117] hover:bg-slate-50 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:bg-white/[0.12] transition shrink-0"
+                        >
+                          <Maximize2 className="h-3.5 w-3.5" />
+                          <span className="hidden sm:inline">Expand</span>
+                        </button>
                       </div>
                     );
                   })}
@@ -2205,7 +2242,12 @@ export default function App() {
                         onClick={() => setScheduleMode('all')}
                         className="inline-flex items-center gap-1 rounded-full bg-[#f0f2f5] dark:bg-white/10 px-2.5 py-1 text-[11px] font-semibold"
                       >
-                        {scheduleMode.replace('_', ' ')} <X className="h-3 w-3" />
+                        {scheduleMode === 'office_days'
+                          ? 'Mon–Fri (Excl. Sat/Sun)'
+                          : scheduleMode === 'late_night'
+                            ? 'Late night'
+                            : scheduleMode.replace('_', ' ')}{' '}
+                        <X className="h-3 w-3" />
                       </button>
                     )}
                     {pickup.trim() && (
@@ -2287,8 +2329,8 @@ export default function App() {
                       onChange={(e) => setScheduleMode(e.target.value)}
                       className="w-full sm:w-auto min-w-0 rounded-xl sm:rounded-full bg-[#f4f5f7] px-3 py-2 sm:py-1.5 text-xs font-medium text-[#0d1117] dark:bg-white/[0.06] dark:text-slate-200"
                     >
-                      <option value="all">Any schedule</option>
-                      <option value="office_days">Office days</option>
+                      <option value="office_days">Mon–Fri (Excl. Sat/Sun)</option>
+                      <option value="all">All days (Incl. Sat/Sun)</option>
                       <option value="late_night">Late night</option>
                     </select>
                     <button
@@ -2367,7 +2409,7 @@ export default function App() {
                           return (
                             <div
                               key={c.id}
-                              onClick={() => setActiveClaim(c)}
+                              onClick={() => toggleOne(c.id)}
                               className={`group flex items-center gap-3 sm:gap-4 px-4 sm:px-6 py-3.5 cursor-pointer transition active:bg-slate-100/70 ${
                                 checked
                                   ? 'bg-emerald-50/45 dark:bg-emerald-500/[0.08]'
@@ -2379,6 +2421,7 @@ export default function App() {
                                 checked={checked}
                                 onChange={() => toggleOne(c.id)}
                                 onClick={(e) => e.stopPropagation()}
+                                aria-label={`Select ${c.provider} receipt on ${c.claim_date}`}
                                 className="h-4 w-4 rounded border-slate-300 text-[#0d1117] focus:ring-[#0d1117] shrink-0"
                               />
                               <BrandLogo provider={c.provider} size="md" />
@@ -2447,7 +2490,19 @@ export default function App() {
                                   </div>
                                 )}
                               </div>
-                              <ChevronRight className="hidden sm:block h-4 w-4 text-slate-300 group-hover:text-[#0d1117] dark:group-hover:text-white transition shrink-0" />
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setActiveClaim(c);
+                                }}
+                                title="View bill details"
+                                aria-label={`View ${c.provider} bill`}
+                                className="inline-flex items-center gap-1 rounded-lg border border-black/[0.08] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#0d1117] hover:bg-slate-50 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:bg-white/[0.12] transition shrink-0"
+                              >
+                                <Maximize2 className="h-3.5 w-3.5" />
+                                <span className="hidden sm:inline">Expand</span>
+                              </button>
                             </div>
                           );
                         })}

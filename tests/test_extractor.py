@@ -127,6 +127,43 @@ class TestExtractor(unittest.TestCase):
         self.assertEqual(doc.invoice_id, "9Q8eDIalaw")
         self.assertEqual(doc.amount_inr, 107.0)
 
+    def test_guardrails_recovers_missing_route_from_inline_timestamps(self):
+        from src.extractor import ClaimDocument, apply_guardrails
+
+        doc_text = (
+            "Uber Trip Receipt\n"
+            "Date: 15 Dec 2026\n"
+            "Total: ₹210.00\n"
+            "09:15 AM Sector V, Salt Lake, Kolkata\n"
+            "09:48 AM Park Street, Kolkata\n"
+        )
+        llm_doc = ClaimDocument(
+            category="commute",
+            provider="Uber",
+            claim_date="2026-12-15",
+            amount_inr=210.0,
+            pickup="-",
+            drop=None,
+        )
+        out = apply_guardrails(llm_doc, doc_text, filename="email_receipt_abc.pdf")
+        self.assertEqual(out.pickup, "Sector V, Salt Lake, Kolkata")
+        self.assertEqual(out.drop, "Park Street, Kolkata")
+        self.assertEqual(out.ride_time, "09:15 AM → 09:48 AM")
+
+    def test_extract_route_from_newline_labels(self):
+        doc_text = (
+            "Ola Cabs Invoice\n"
+            "Date: 16 Dec 2026\n"
+            "Pickup\n"
+            "Howrah Junction Station\n"
+            "Drop\n"
+            "Ecospace Business Park, New Town\n"
+            "Total Fare: ₹320.00\n"
+        )
+        doc = fallback_rule_based_parse(doc_text, filename="ola_123.pdf")
+        self.assertEqual(doc.pickup, "Howrah Junction Station")
+        self.assertEqual(doc.drop, "Ecospace Business Park, New Town")
+
 
 if __name__ == "__main__":
     unittest.main()

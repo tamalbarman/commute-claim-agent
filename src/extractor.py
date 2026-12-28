@@ -265,9 +265,19 @@ def apply_guardrails(doc: ClaimDocument, doc_text: str, filename: str = "") -> C
     # 7. GSTIN checksum / pattern validation
     doc.gstin = normalize_gstin(doc.gstin, fallback_text=doc_text)
 
-    # 8. Ride timing recovery for commute receipts
-    if doc.category == "commute" and not doc.ride_time:
-        doc.ride_time = _extract_ride_time(doc_text)
+    # 8. Ride timing & route address recovery for commute receipts
+    if doc.category == "commute":
+        if not doc.ride_time:
+            doc.ride_time = _extract_ride_time(doc_text)
+        empty_markers = {"", "-", "null", "none", "n/a", "na"}
+        pickup_empty = (doc.pickup or "").strip().lower() in empty_markers
+        drop_empty = (doc.drop or "").strip().lower() in empty_markers
+        if pickup_empty or drop_empty:
+            fallback_pickup, fallback_drop = _extract_route_locations(doc_text)
+            if pickup_empty and fallback_pickup:
+                doc.pickup = fallback_pickup
+            if drop_empty and fallback_drop:
+                doc.drop = fallback_drop
 
     return doc
 
@@ -450,7 +460,7 @@ def _extract_route_locations(doc_text: str) -> tuple[str | None, str | None]:
     drop: str | None = None
 
     m_pickup = re.search(
-        r"(?:^|\n)\s*(?:pick[\s\-]?up(?:\s+location|\s+address|\s+point)?|source(?:\s+location|\s+address)?|from(?:\s+location)?|origin|start(?:\s+location)?)\s*[:\-–]\s*([^\n\r]{3,140})",
+        r"(?:^|\n)\s*(?:pick[\s\-]?up(?:\s+location|\s+address|\s+point)?|picked\s+up\s+(?:at|from)|boarding(?:\s+point|\s+location)?|source(?:\s+location|\s+address)?|from(?:\s+location)?|origin|start(?:\s+location)?)\s*(?:[:\-–]\s*|\n\s*)([^\n\r]{3,140})",
         doc_text,
         re.I,
     )
@@ -458,7 +468,7 @@ def _extract_route_locations(doc_text: str) -> tuple[str | None, str | None]:
         pickup = _clean_location(m_pickup.group(1))
 
     m_drop = re.search(
-        r"(?:^|\n)\s*(?:drop[\s\-]?(?:off)?(?:\s+location|\s+address|\s+point)?|destination(?:\s+location|\s+address)?|to(?:\s+location)?|end(?:\s+location)?)\s*[:\-–]\s*([^\n\r]{3,140})",
+        r"(?:^|\n)\s*(?:drop[\s\-]?(?:off)?(?:\s+location|\s+address|\s+point)?|dropped\s+(?:off\s+)?at|destination(?:\s+location|\s+address)?|to(?:\s+location)?|end(?:\s+location)?)\s*(?:[:\-–]\s*|\n\s*)([^\n\r]{3,140})",
         doc_text,
         re.I,
     )
@@ -479,13 +489,22 @@ def _extract_route_locations(doc_text: str) -> tuple[str | None, str | None]:
                 pickup = pickup or cand_a
                 drop = drop or cand_b
 
-    # Fallback 2: Timestamp-prefixed address lines (e.g. Uber: "5:29 PM\n<Pickup>\n5:56 PM\n<Drop>")
+    # Fallback 2: Timestamp-prefixed address lines (e.g. Uber: "5:29 PM\n<Pickup>" OR "5:29 PM <Pickup>")
     if not pickup or not drop:
         lines = [ln.strip() for ln in doc_text.splitlines() if ln.strip()]
         time_re = re.compile(r"^\d{1,2}:\d{2}\s*(?:AM|PM)$", re.I)
+        inline_time_re = re.compile(r"^\d{1,2}:\d{2}\s*(?:AM|PM)\s+(.{5,140})$", re.I)
         timed_locs: list[str] = []
-        for idx, ln in enumerate(lines[:-1]):
-            if time_re.match(ln):
+        for idx, ln in enumerate(lines):
+            m_inline = inline_time_re.match(ln)
+            if m_inline:
+                cand = m_inline.group(1).strip()
+                if any(c.isalpha() for c in cand):
+                    cleaned = _clean_location(cand)
+                    if cleaned:
+                        timed_locs.append(cleaned)
+                continue
+            if time_re.match(ln) and idx + 1 < len(lines):
                 nxt = lines[idx + 1]
                 if not time_re.match(nxt) and len(nxt) >= 5 and any(c.isalpha() for c in nxt):
                     cleaned = _clean_location(nxt)
@@ -695,11 +714,17 @@ def smart_hybrid_parse(doc_text: str, filename: str = "") -> ClaimDocument:
 
     logger.info("Smart Hybrid: missing fields for %s, escalating to Ollama LLM.", filename or "document")
     llm_doc = parse_document_text(doc_text, filename=filename)
-    # Keep whichever extracted a positive amount / valid date if one side missed it
+    # Keep whichever extracted a positive amount / valid date / route if one side missed it
     if llm_doc.amount_inr <= 0 and rule_doc.amount_inr > 0:
         llm_doc.amount_inr = rule_doc.amount_inr
     if not llm_doc.claim_date and rule_doc.claim_date:
         llm_doc.claim_date = rule_doc.claim_date
+    if not llm_doc.pickup and rule_doc.pickup:
+        llm_doc.pickup = rule_doc.pickup
+    if not llm_doc.drop and rule_doc.drop:
+        llm_doc.drop = rule_doc.drop
+    if not llm_doc.ride_time and rule_doc.ride_time:
+        llm_doc.ride_time = rule_doc.ride_time
     return llm_doc
 
 

@@ -497,17 +497,24 @@ def assign_trip_directions(claims: list[dict]) -> list[dict]:
 
 
 def filter_claims_by_schedule_type(claims: list[dict], mode: str) -> list[dict]:
-    """Filters claims by 'All Days', 'Office Days (Mon–Fri)', or 'Late-Night (≥ 8 PM)'."""
-    if not mode or mode == "All Days":
+    """Filters claims by 'all'/'All Days', 'office_days'/'Office Days (Mon–Fri)', or 'late_night'/'Late-Night (≥ 8 PM)'.
+
+    In office-days mode, Saturday & Sunday commute rides are excluded while monthly broadband bills are kept.
+    """
+    norm = (mode or "").strip().lower()
+    if not norm or norm in ("all", "all days"):
         return claims
-    if "Office Days" in mode:
+    if "office" in norm or "weekday" in norm:
         kept = []
         for r in claims:
+            if str(r.get("category") or "commute").lower() == "broadband":
+                kept.append(r)
+                continue
             dt = parse_claim_date(r.get("date"))
             if dt is not None and dt.weekday() < 5:
                 kept.append(r)
         return kept
-    if "Late-Night" in mode:
+    if "late" in norm:
         kept = []
         for r in claims:
             mins = _parse_start_minutes(r.get("ride_time"))

@@ -216,6 +216,77 @@ def _try_download_linked_pdf(url: str) -> bytes | None:
     return None
 
 
+def _render_email_receipt_pdf(meta_lines: list[str], body_text: str) -> bytes:
+    """Renders a body-only email receipt as a clean A4 PDF (replaces legacy .txt output)."""
+    import io
+    import textwrap
+    from xml.sax.saxutils import escape as xml_escape
+
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import mm
+    from reportlab.pdfgen import canvas
+
+    def _safe_ascii(text: str) -> str:
+        # Built-in Helvetica lacks the ₹ glyph; render INR cleanly instead of missing-glyph boxes.
+        return (
+            text.replace("₹", "INR ")
+            .replace("\u20b9", "INR ")
+            .replace("→", "->")
+            .replace("—", "-")
+            .replace("–", "-")
+            .replace("\u00a0", " ")
+        )
+
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+    width, height = A4
+    margin_x = 18 * mm
+    y = height - 20 * mm
+
+    c.setFont("Helvetica-Bold", 13)
+    c.drawString(margin_x, y, "Email Receipt")
+    y -= 6 * mm
+    c.setLineWidth(0.5)
+    c.setStrokeColorRGB(0.75, 0.78, 0.84)
+    c.line(margin_x, y, width - margin_x, y)
+    y -= 7 * mm
+
+    if meta_lines:
+        c.setFont("Helvetica-Bold", 9)
+        for line in meta_lines:
+            for wrapped in textwrap.wrap(_safe_ascii(line), width=95) or [""]:
+                if y < 20 * mm:
+                    c.showPage()
+                    y = height - 20 * mm
+                    c.setFont("Helvetica-Bold", 9)
+                c.drawString(margin_x, y, xml_escape(wrapped).replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">"))
+                y -= 4.5 * mm
+        y -= 3 * mm
+        c.line(margin_x, y, width - margin_x, y)
+        y -= 7 * mm
+
+    c.setFont("Helvetica", 9.5)
+    for raw_line in body_text.splitlines():
+        clean = _safe_ascii(raw_line).strip()
+        if not clean:
+            y -= 3 * mm
+            if y < 18 * mm:
+                c.showPage()
+                y = height - 20 * mm
+                c.setFont("Helvetica", 9.5)
+            continue
+        for wrapped in textwrap.wrap(clean, width=95) or [""]:
+            if y < 18 * mm:
+                c.showPage()
+                y = height - 20 * mm
+                c.setFont("Helvetica", 9.5)
+            c.drawString(margin_x, y, wrapped)
+            y -= 4.6 * mm
+
+    c.save()
+    return buf.getvalue()
+
+
 def get_oauth_client_config() -> dict | None:
     """Loads Google OAuth Client ID and Secret from env/secrets or credentials.json."""
     cid = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
@@ -1136,8 +1207,8 @@ def fetch_gmail_oauth_pdfs(
                             meta_lines.append(f"Email-Date: {hdrs['date']}")
                         if candidate_urls:
                             meta_lines.append(f"Receipt-Link: {candidate_urls[0]}")
-                        prefix = ("\n".join(meta_lines) + "\n\n") if meta_lines else ""
-                        results.append((msg_id, f"email_receipt_{msg_id}.txt", (prefix + body_text).encode("utf-8")))
+                        pdf_bytes = _render_email_receipt_pdf(meta_lines, body_text)
+                        results.append((msg_id, f"email_receipt_{msg_id}.pdf", pdf_bytes))
 
             return results
 

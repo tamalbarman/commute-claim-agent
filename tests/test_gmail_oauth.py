@@ -230,6 +230,14 @@ class TestGmailOAuth(unittest.TestCase):
         self.assertTrue(oauth.has_failed_email_auth({"authentication-results": "mx.google.com; dmarc=fail spf=softfail"}))
         self.assertTrue(oauth.has_failed_email_auth({"authentication-results": "mx.google.com; spf=fail dkim=fail"}))
 
+    def test_render_email_receipt_pdf_returns_valid_pdf_bytes(self):
+        pdf_bytes = oauth._render_email_receipt_pdf(
+            meta_lines=["Subject: Your Uber Trip Receipt", "Email-Date: Mon, 14 Dec 2026 10:00:00 +0530"],
+            body_text="Thanks for riding with Uber\nTotal: ₹245.50\n10:00 AM Salt Lake Sector V\n10:30 AM Park Street",
+        )
+        self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
+        self.assertGreater(len(pdf_bytes), 500)
+
 
 if __name__ == "__main__":
     unittest.main()
