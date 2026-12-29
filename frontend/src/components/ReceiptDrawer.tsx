@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, Calendar, Check, Clock, Copy, ExternalLink, Eye, EyeOff, FileText, Hash, MessageSquareWarning, Pencil, Receipt, ShieldCheck, Trash2, X } from 'lucide-react';
+import { ArrowRight, Calendar, Check, Clock, Copy, ExternalLink, Eye, EyeOff, FileText, Hash, MessageSquareWarning, Pencil, ReceiptIndianRupee, ShieldCheck, Trash2, X } from 'lucide-react';
 import { api } from '../api';
 import { buildDiagnosticsText, FEEDBACK_FORM_URL, isEmailRenderedReceipt } from '../feedback';
 import { BrandLogo } from './BrandLogo';
@@ -534,7 +534,7 @@ export function ReceiptDrawer({
                     : 'bg-slate-900 text-white hover:bg-indigo-600 dark:bg-indigo-600 dark:hover:bg-indigo-500'
                 }`}
               >
-                <Receipt className="h-3.5 w-3.5" />
+                <ReceiptIndianRupee className="h-3.5 w-3.5" />
                 {selected ? 'Included in Export' : 'Select for Export'}
               </button>
               <button

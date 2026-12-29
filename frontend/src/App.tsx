@@ -34,7 +34,7 @@ import {
   Maximize2,
   MessageSquareWarning,
   Moon,
-  Receipt,
+  ReceiptIndianRupee,
   RefreshCw,
   RotateCcw,
   Router,
@@ -782,7 +782,7 @@ export default function App() {
 
   const navItems: { id: NavTab; label: string; icon: typeof LayoutDashboard }[] = [
     { id: 'overview', label: 'Home', icon: LayoutDashboard },
-    { id: 'claims', label: 'Activity', icon: Receipt },
+    { id: 'claims', label: 'Activity', icon: ReceiptIndianRupee },
     { id: 'analytics', label: 'Insights', icon: BarChart3 },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
@@ -2204,7 +2204,7 @@ export default function App() {
               ) : claims.length === 0 ? (
                 <div className="py-12 px-4 text-center">
                   <div className="inline-flex h-12 w-12 items-center justify-center rounded-full bg-[#f0f2f5] text-slate-400 mb-3 dark:bg-white/[0.06]">
-                    <Receipt className="h-5 w-5" />
+                    <ReceiptIndianRupee className="h-5 w-5" />
                   </div>
                   <p className="text-sm font-semibold text-[#0d1117] dark:text-white">
                     No receipts yet
@@ -2614,7 +2614,7 @@ export default function App() {
               ) : groupedClaims.length === 0 ? (
                 <div className="py-16 px-4 text-center">
                   <div className="inline-flex h-12 w-12 items-center justify-center rounded-full bg-[#f0f2f5] text-slate-400 mb-3 dark:bg-white/[0.06]">
-                    <Receipt className="h-5 w-5" />
+                    <ReceiptIndianRupee className="h-5 w-5" />
                   </div>
                   <p className="text-sm font-semibold text-[#0d1117] dark:text-white">
                     No receipts yet
@@ -2830,7 +2830,7 @@ export default function App() {
               activeNav === 'claims' ? 'season-accent-text' : 'text-slate-400'
             }`}
           >
-            <Receipt className="h-5 w-5" />
+            <ReceiptIndianRupee className="h-5 w-5" />
             Activity
             {summary.claim_count > 0 && (
               <span className="absolute top-1.5 right-2 rounded-full season-accent-bg text-white text-[9px] font-bold px-1.5 leading-tight tabular-nums">
