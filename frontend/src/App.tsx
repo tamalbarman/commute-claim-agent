@@ -93,6 +93,40 @@ function todayISO(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+function formatTodayLabel(): string {
+  return new Date().toLocaleDateString('en-IN', {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function formatFriendlyDate(iso: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function formatLastSignIn(prevIso: string | null): string {
+  if (!prevIso) return 'First sign-in';
+  const prev = new Date(prevIso);
+  if (Number.isNaN(prev.getTime())) return 'First sign-in';
+  const now = new Date();
+  const timeStr = prev.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+  const sameDay = prev.toDateString() === now.toDateString();
+  if (sameDay) return `Today, ${timeStr}`;
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (prev.toDateString() === yesterday.toDateString()) return `Yesterday, ${timeStr}`;
+  const dateStr = prev.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+  return `${dateStr}, ${timeStr}`;
+}
+
 const CHART_COLORS = ['#0d1117', '#10b981', '#6366f1', '#f59e0b', '#0ea5e9', '#ec4899'];
 
 type NavTab = 'overview' | 'claims' | 'analytics' | 'settings';
@@ -148,6 +182,7 @@ export default function App() {
   const [undoIds, setUndoIds] = useState<string[] | null>(null);
   const [needsReviewOnly, setNeedsReviewOnly] = useState(false);
   const [diagCopied, setDiagCopied] = useState(false);
+  const [lastSignInLabel, setLastSignInLabel] = useState<string>('First sign-in');
   const toastTimerRef = useRef<number | null>(null);
 
   // Filters
@@ -183,6 +218,23 @@ export default function App() {
     document.documentElement.setAttribute('data-season', activeSeason);
     localStorage.setItem('claimpulse_season', seasonPref);
   }, [activeSeason, seasonPref]);
+
+  useEffect(() => {
+    if (!auth?.authenticated) return;
+    try {
+      const prev = localStorage.getItem('claimpulse_last_login');
+      const recordedThisSession = sessionStorage.getItem('claimpulse_login_recorded') === '1';
+      if (!recordedThisSession) {
+        setLastSignInLabel(formatLastSignIn(prev));
+        localStorage.setItem('claimpulse_last_login', new Date().toISOString());
+        sessionStorage.setItem('claimpulse_login_recorded', '1');
+      } else if (prev) {
+        setLastSignInLabel(formatLastSignIn(prev));
+      }
+    } catch {
+      // storage unavailable
+    }
+  }, [auth?.authenticated]);
 
   // Global Cmd+K / Ctrl+K command palette shortcut
   useEffect(() => {
@@ -308,6 +360,11 @@ export default function App() {
 
   const redirectToLanding = useCallback((message?: string) => {
     localStorage.removeItem('claimpulse_local_entered');
+    try {
+      sessionStorage.removeItem('claimpulse_login_recorded');
+    } catch {
+      // ignore
+    }
     setAuth({ authenticated: false, public_mode: Boolean(config?.public_mode), user: null });
     setData(null);
     setTrashItems([]);
@@ -872,11 +929,18 @@ export default function App() {
               <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
                 {activeNav === 'settings'
                   ? 'Account, extraction engine & privacy controls'
-                  : `${startDate} — ${endDate}`}
+                  : activeNav === 'overview'
+                  ? `${formatTodayLabel()}${auth?.authenticated ? ` · Last sign-in: ${lastSignInLabel}` : ''}`
+                  : `${formatFriendlyDate(startDate)} – ${formatFriendlyDate(endDate)}`}
               </p>
             </div>
             {activeNav !== 'settings' && (
               <div className="flex items-center gap-2.5">
+                {activeNav === 'overview' && (
+                  <span className="text-xs font-medium text-slate-400 dark:text-slate-500 tabular-nums">
+                    {formatFriendlyDate(startDate)} – {formatFriendlyDate(endDate)}
+                  </span>
+                )}
                 <div className="inline-flex rounded-full bg-white dark:bg-[#12151c] p-1 border border-black/[0.06] dark:border-white/[0.07] shadow-sm">
                   {(
                     [
