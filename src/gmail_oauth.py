@@ -217,10 +217,9 @@ def _try_download_linked_pdf(url: str) -> bytes | None:
 
 
 def _render_email_receipt_pdf(meta_lines: list[str], body_text: str) -> bytes:
-    """Renders a body-only email receipt as a clean A4 PDF (replaces legacy .txt output)."""
+    """Renders a body-only email receipt as a structured A4 PDF (replaces legacy .txt output)."""
     import io
     import textwrap
-    from xml.sax.saxutils import escape as xml_escape
 
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.units import mm
@@ -240,49 +239,112 @@ def _render_email_receipt_pdf(meta_lines: list[str], body_text: str) -> bytes:
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=A4)
     width, height = A4
-    margin_x = 18 * mm
-    y = height - 20 * mm
+    margin_x = 16 * mm
+    content_w = width - 2 * margin_x
+    page_num = 1
 
+    def _draw_footer(num: int) -> None:
+        c.setStrokeColorRGB(0.84, 0.87, 0.92)
+        c.setLineWidth(0.5)
+        c.line(margin_x, 14 * mm, width - margin_x, 14 * mm)
+        c.setFillColorRGB(0.42, 0.46, 0.54)
+        c.setFont("Helvetica", 7.5)
+        c.drawString(
+            margin_x,
+            9.5 * mm,
+            "Rendered from the Gmail email body (no PDF attachment was included by the sender).",
+        )
+        c.drawRightString(width - margin_x, 9.5 * mm, f"Page {num}")
+
+    def _new_page() -> float:
+        nonlocal page_num
+        _draw_footer(page_num)
+        c.showPage()
+        page_num += 1
+        c.setFillColorRGB(0.11, 0.14, 0.20)
+        return height - 18 * mm
+
+    # Header band
+    header_h = 18 * mm
+    c.setFillColorRGB(0.09, 0.16, 0.28)
+    c.rect(0, height - header_h, width, header_h, stroke=0, fill=1)
+    c.setFillColorRGB(1, 1, 1)
     c.setFont("Helvetica-Bold", 13)
-    c.drawString(margin_x, y, "Email Receipt")
-    y -= 6 * mm
-    c.setLineWidth(0.5)
-    c.setStrokeColorRGB(0.75, 0.78, 0.84)
-    c.line(margin_x, y, width - margin_x, y)
-    y -= 7 * mm
+    c.drawString(margin_x, height - 10.5 * mm, "ClaimPulse - Email Receipt")
+    c.setFont("Helvetica", 8)
+    c.setFillColorRGB(0.78, 0.85, 0.96)
+    c.drawRightString(width - margin_x, height - 10.2 * mm, "No PDF attachment in original email")
+
+    y = height - header_h - 8 * mm
 
     if meta_lines:
-        c.setFont("Helvetica-Bold", 9)
+        wrapped_meta: list[tuple[str, str]] = []
         for line in meta_lines:
-            for wrapped in textwrap.wrap(_safe_ascii(line), width=95) or [""]:
-                if y < 20 * mm:
-                    c.showPage()
-                    y = height - 20 * mm
-                    c.setFont("Helvetica-Bold", 9)
-                c.drawString(margin_x, y, xml_escape(wrapped).replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">"))
-                y -= 4.5 * mm
-        y -= 3 * mm
-        c.line(margin_x, y, width - margin_x, y)
-        y -= 7 * mm
+            safe_line = _safe_ascii(line).strip()
+            if not safe_line:
+                continue
+            if ":" in safe_line:
+                k, v = safe_line.split(":", 1)
+                wrapped_meta.append((k.strip(), v.strip()))
+            else:
+                wrapped_meta.append(("", safe_line))
 
+        meta_rows: list[tuple[str, str]] = []
+        for k, v in wrapped_meta:
+            parts = textwrap.wrap(v, width=78) or [""]
+            meta_rows.append((k, parts[0]))
+            for extra in parts[1:]:
+                meta_rows.append(("", extra))
+
+        box_h = max(10 * mm, len(meta_rows) * 4.8 * mm + 5 * mm)
+        c.setFillColorRGB(0.95, 0.97, 0.99)
+        c.setStrokeColorRGB(0.84, 0.87, 0.92)
+        c.setLineWidth(0.5)
+        c.roundRect(margin_x, y - box_h, content_w, box_h, 3, stroke=1, fill=1)
+
+        row_y = y - 5.2 * mm
+        for k, v in meta_rows:
+            if k:
+                c.setFillColorRGB(0.28, 0.33, 0.42)
+                c.setFont("Helvetica-Bold", 8.5)
+                c.drawString(margin_x + 4 * mm, row_y, f"{k}:")
+                c.setFillColorRGB(0.11, 0.14, 0.20)
+                c.setFont("Helvetica", 8.5)
+                c.drawString(margin_x + 30 * mm, row_y, v)
+            else:
+                c.setFillColorRGB(0.11, 0.14, 0.20)
+                c.setFont("Helvetica", 8.5)
+                c.drawString(margin_x + 30 * mm, row_y, v)
+            row_y -= 4.8 * mm
+        y -= box_h + 7 * mm
+
+    c.setFillColorRGB(0.11, 0.14, 0.20)
     c.setFont("Helvetica", 9.5)
+    key_label_re = re.compile(
+        r"^(total|fare|amount|paid|subtotal|tax|cgst|sgst|igst|date|time|pickup|drop|from|to|receipt|invoice|trip|booking|driver|vehicle)\b[^:]{0,20}:",
+        re.IGNORECASE,
+    )
+
     for raw_line in body_text.splitlines():
         clean = _safe_ascii(raw_line).strip()
         if not clean:
-            y -= 3 * mm
-            if y < 18 * mm:
-                c.showPage()
-                y = height - 20 * mm
-                c.setFont("Helvetica", 9.5)
+            y -= 2.8 * mm
+            if y < 20 * mm:
+                y = _new_page()
             continue
-        for wrapped in textwrap.wrap(clean, width=95) or [""]:
-            if y < 18 * mm:
-                c.showPage()
-                y = height - 20 * mm
-                c.setFont("Helvetica", 9.5)
+
+        is_key_line = bool(key_label_re.match(clean))
+        font_name = "Helvetica-Bold" if is_key_line else "Helvetica"
+        c.setFont(font_name, 9.2 if is_key_line else 9.0)
+        c.setFillColorRGB(0.08, 0.11, 0.16) if is_key_line else c.setFillColorRGB(0.18, 0.22, 0.28)
+        for wrapped in textwrap.wrap(clean, width=96) or [""]:
+            if y < 20 * mm:
+                y = _new_page()
+                c.setFont(font_name, 9.2 if is_key_line else 9.0)
             c.drawString(margin_x, y, wrapped)
             y -= 4.6 * mm
 
+    _draw_footer(page_num)
     c.save()
     return buf.getvalue()
 

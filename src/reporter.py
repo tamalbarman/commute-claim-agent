@@ -100,49 +100,53 @@ def clean_category(raw_category: str | None, provider: str) -> str:
         return "broadband"
     if val in ("commute", "ride", "cab"):
         return "commute"
-    if provider.lower() in ("jiofiber", "airtel", "act", "bsnl", "hathway"):
+    if provider.lower() in ("jiofiber", "airtel"):
         return "broadband"
     return "commute"
+
+
+_PROVIDER_CLEAN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (re.compile(rf"(?<![a-z]){re.escape(key)}(?![a-z])"), label)
+    for key, label in (
+        ("ola", "Ola"),
+        ("uber", "Uber"),
+        ("rapido", "Rapido"),
+        ("yatri sathi", "Yatri Sathi"),
+        ("yatrisathi", "Yatri Sathi"),
+        ("wbtidcl", "Yatri Sathi"),
+        ("indrive", "inDrive"),
+        ("indriver", "inDrive"),
+        ("snap-e", "Snap-E Cabs"),
+        ("snape", "Snap-E Cabs"),
+        ("ecoride", "Snap-E Cabs"),
+        ("infu", "Infu Rides"),
+        ("blusmart", "BluSmart"),
+        ("meru", "Meru Cabs"),
+        ("traker", "Traker"),
+        ("trekker", "Traker"),
+        ("quick ride", "Quick Ride"),
+        ("quickride", "Quick Ride"),
+        ("savaari", "Savaari"),
+        ("mega cabs", "Mega Cabs"),
+        ("megacabs", "Mega Cabs"),
+        ("shuttl", "Shuttl"),
+        ("cityshuttle", "CityShuttle"),
+        ("makemytrip", "MakeMyTrip Cabs"),
+        ("jio", "JioFiber"),
+        ("jiofiber", "JioFiber"),
+        ("airtel", "Airtel"),
+    )
+)
 
 
 def clean_provider(raw_provider: str | None) -> str:
     if not raw_provider:
         return "Other"
     low = raw_provider.strip().lower()
-    mapping = {
-        "ola": "Ola",
-        "uber": "Uber",
-        "rapido": "Rapido",
-        "yatri sathi": "Yatri Sathi",
-        "yatrisathi": "Yatri Sathi",
-        "wbtidcl": "Yatri Sathi",
-        "indrive": "inDrive",
-        "indriver": "inDrive",
-        "snap-e": "Snap-E Cabs",
-        "snape": "Snap-E Cabs",
-        "ecoride": "Snap-E Cabs",
-        "infu": "Infu Rides",
-        "blusmart": "BluSmart",
-        "meru": "Meru Cabs",
-        "traker": "Traker",
-        "trekker": "Traker",
-        "quick ride": "Quick Ride",
-        "quickride": "Quick Ride",
-        "savaari": "Savaari",
-        "mega cabs": "Mega Cabs",
-        "megacabs": "Mega Cabs",
-        "shuttl": "Shuttl",
-        "cityshuttle": "CityShuttle",
-        "makemytrip": "MakeMyTrip Cabs",
-        "jio": "JioFiber",
-        "jiofiber": "JioFiber",
-        "airtel": "Airtel",
-        "act": "ACT",
-        "bsnl": "BSNL",
-        "hathway": "Hathway",
-    }
-    for key, label in mapping.items():
-        if key in low:
+    if low in ("other", "unknown"):
+        return "Other"
+    for pattern, label in _PROVIDER_CLEAN_PATTERNS:
+        if pattern.search(low):
             return label
     return raw_provider.strip().title()
 

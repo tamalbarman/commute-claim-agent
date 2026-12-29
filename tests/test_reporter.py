@@ -47,9 +47,15 @@ class TestReporter(unittest.TestCase):
             "jiofiber": "JioFiber",
             "reliance jio": "JioFiber",
             "airtel xstream": "Airtel",
-            "act broadband": "ACT",
-            "bsnl fiber": "BSNL",
-            "hathway cable": "Hathway",
+            "contact": "Contact",
+            "transaction": "Transaction",
+            "exact": "Exact",
+            "chocolate": "Chocolate",
+            "other": "Other",
+            "unknown": "Other",
+            "act broadband": "Act Broadband",
+            "bsnl fiber": "Bsnl Fiber",
+            "hathway cable": "Hathway Cable",
             "": "Other",
             None: "Other",
         }
@@ -62,6 +68,9 @@ class TestReporter(unittest.TestCase):
         self.assertEqual(clean_category("commute", "Uber"), "commute")
         self.assertEqual(clean_category(None, "JioFiber"), "broadband")
         self.assertEqual(clean_category(None, "Uber"), "commute")
+        self.assertEqual(clean_category(None, "ACT"), "commute")
+        self.assertEqual(clean_category(None, "BSNL"), "commute")
+        self.assertEqual(clean_category(None, "Hathway"), "commute")
 
     def test_clean_gstin(self):
         self.assertEqual(clean_gstin("19AAKCU3380B1Z6"), "19AAKCU3380B1Z6")
