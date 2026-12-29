@@ -196,7 +196,8 @@ class TestExtractor(unittest.TestCase):
             pickup="Salt Lake Sector V",
             drop="Park Street",
         )
-        with patch("src.extractor.parse_document_text", return_value=llm_result) as mock_llm:
+        with patch.dict("os.environ", {"DISABLE_LLM": "false"}, clear=False), \
+             patch("src.extractor.parse_document_text", return_value=llm_result) as mock_llm:
             out = smart_hybrid_parse(doc_text, filename="uber_no_route.pdf")
             mock_llm.assert_called_once()
             self.assertEqual(out.pickup, "Salt Lake Sector V")

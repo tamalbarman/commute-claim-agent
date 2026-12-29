@@ -193,6 +193,8 @@ def delete_user_workspace(user_email: str | None = None) -> bool:
 
 def default_engine_mode() -> str:
     """Selects the best available extraction engine based on configured credentials."""
+    if os.environ.get("DISABLE_LLM", "").strip().lower() in ("1", "true", "yes"):
+        return "rule"
     cloud = check_cloud_llm_status()
     if cloud.get("configured"):
         return "hybrid"

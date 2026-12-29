@@ -709,8 +709,14 @@ def _call_groq_json(prompt: str, api_key: str) -> dict | None:
         return None
 
 
+def _is_llm_disabled() -> bool:
+    return os.environ.get("DISABLE_LLM", "").strip().lower() in ("1", "true", "yes")
+
+
 def check_cloud_llm_status() -> dict:
     """Returns configured free-tier cloud LLM provider status, if any."""
+    if _is_llm_disabled():
+        return {"online": False, "configured": False, "provider": None, "model": None}
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if gemini_key:
         model = os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
@@ -726,6 +732,10 @@ def parse_document_text(doc_text: str, filename: str = "") -> ClaimDocument:
     if not doc_text.strip():
         logger.warning("Empty document text passed to parse_document_text")
         return ClaimDocument()
+
+    if _is_llm_disabled():
+        fallback_doc = fallback_rule_based_parse(doc_text, filename=filename)
+        return apply_guardrails(fallback_doc, doc_text, filename=filename)
 
     prompt = _build_prompt(doc_text)
 
@@ -800,6 +810,9 @@ def smart_hybrid_parse(doc_text: str, filename: str = "") -> ClaimDocument:
         and route_ready
     ):
         logger.info("Smart Hybrid: resolved %s via fast rule engine (skipping LLM).", filename or rule_doc.provider)
+        return rule_doc
+
+    if _is_llm_disabled():
         return rule_doc
 
     logger.info("Smart Hybrid: missing fields for %s, escalating to Ollama LLM.", filename or "document")

@@ -98,10 +98,14 @@ class TestServiceLayer(unittest.TestCase):
     def test_default_engine_mode_selection(self) -> None:
         with patch.object(service_mod, "check_cloud_llm_status", return_value={"configured": True}), \
              patch.object(service_mod, "check_ollama_status", return_value={"available": True}):
-            self.assertEqual(service_mod.default_engine_mode(), "hybrid")
+            with patch.dict(os.environ, {"DISABLE_LLM": "true"}):
+                self.assertEqual(service_mod.default_engine_mode(), "rule")
+            with patch.dict(os.environ, {"DISABLE_LLM": "false"}):
+                self.assertEqual(service_mod.default_engine_mode(), "hybrid")
 
         with patch.object(service_mod, "check_cloud_llm_status", return_value={"configured": False}), \
-             patch.object(service_mod, "check_ollama_status", return_value={"available": True}):
+             patch.object(service_mod, "check_ollama_status", return_value={"available": True}), \
+             patch.dict(os.environ, {"DISABLE_LLM": "false"}):
             os.environ["PUBLIC_MODE"] = "false"
             self.assertEqual(service_mod.default_engine_mode(), "ollama")
             os.environ["PUBLIC_MODE"] = "true"
@@ -243,10 +247,14 @@ class TestServiceLayer(unittest.TestCase):
 
         # 3. check_cloud_llm_status must expose "configured" key matching "online"
         from src.extractor import check_cloud_llm_status
-        with patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"}, clear=False):
+        with patch.dict("os.environ", {"GEMINI_API_KEY": "test-key", "DISABLE_LLM": "false"}, clear=False):
             status = check_cloud_llm_status()
             self.assertTrue(status["configured"])
             self.assertTrue(status["online"])
+        with patch.dict("os.environ", {"GEMINI_API_KEY": "test-key", "DISABLE_LLM": "true"}, clear=False):
+            status = check_cloud_llm_status()
+            self.assertFalse(status["configured"])
+            self.assertFalse(status["online"])
 
 
 if __name__ == "__main__":
