@@ -1,6 +1,6 @@
 {
-  "name": "ClaimPulse — Expense & Reimbursement Studio",
-  "short_name": "ClaimPulse",
+  "name": "CommuteKit — Expense & Reimbursement Studio",
+  "short_name": "CommuteKit",
   "description": "Privacy-first commute & broadband receipt extraction, spending insights, and one-click claim bundles.",
   "start_url": "/",
   "display": "standalone",

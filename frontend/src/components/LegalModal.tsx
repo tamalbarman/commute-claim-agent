@@ -30,7 +30,7 @@ export function LegalModal({ tab, onChangeTab, onClose }: Props) {
                 {tab === 'privacy' ? 'Privacy Policy' : 'Terms of Service'}
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                ClaimPulse · Effective December 2026
+                CommuteKit · Effective December 2026
               </p>
             </div>
           </div>
@@ -70,7 +70,7 @@ export function LegalModal({ tab, onChangeTab, onClose }: Props) {
           {tab === 'privacy' ? (
             <>
               <p>
-                ClaimPulse is built to help you organize commute and broadband reimbursement
+                CommuteKit is built to help you organize commute and broadband reimbursement
                 receipts with minimal data access and strict isolation.
               </p>
               <div>
@@ -101,7 +101,7 @@ export function LegalModal({ tab, onChangeTab, onClose }: Props) {
                   3. Google API Limited Use Policy
                 </h3>
                 <p>
-                  ClaimPulse&apos;s use and transfer of information received from Google APIs
+                  CommuteKit&apos;s use and transfer of information received from Google APIs
                   adheres to the Google API Services User Data Policy, including the Limited Use
                   requirements. We do not sell user data or use it for advertising.
                 </p>
@@ -130,7 +130,7 @@ export function LegalModal({ tab, onChangeTab, onClose }: Props) {
           ) : (
             <>
               <p>
-                By using ClaimPulse, you agree to the following simple terms provided under the
+                By using CommuteKit, you agree to the following simple terms provided under the
                 open-source MIT License.
               </p>
               <div>
@@ -138,7 +138,7 @@ export function LegalModal({ tab, onChangeTab, onClose }: Props) {
                   1. Verification Before Submission
                 </h3>
                 <p>
-                  ClaimPulse extracts amounts, GST splits, dates, and routes automatically from
+                  CommuteKit extracts amounts, GST splits, dates, and routes automatically from
                   receipts. Always review your exported Excel, CSV, PDF, or ZIP claim package for
                   accuracy and compliance with your employer&apos;s reimbursement policy before
                   submitting.
@@ -158,7 +158,7 @@ export function LegalModal({ tab, onChangeTab, onClose }: Props) {
                   3. Availability &amp; Liability
                 </h3>
                 <p>
-                  ClaimPulse is provided &ldquo;as is&rdquo; without warranty of any kind. You are
+                  CommuteKit is provided &ldquo;as is&rdquo; without warranty of any kind. You are
                   responsible for keeping backups of exported reimbursement packages and original
                   receipts.
                 </p>

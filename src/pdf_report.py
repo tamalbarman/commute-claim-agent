@@ -1,6 +1,6 @@
 """Branded Spend Analysis & Reimbursement Statement PDF generator (ReportLab).
 
-Produces a clean, executive A4 statement styled with ClaimPulse brand identity
+Produces a clean, executive A4 statement styled with CommuteKit brand identity
 (Obsidian #0D1117 + Emerald #059669) using pure Python with zero browser deps.
 """
 
@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 BRAND_ICON_PATH = PROJECT_ROOT / "frontend" / "public" / "icon.png"
 
-# ClaimPulse Brand Palette
+# CommuteKit Brand Palette
 INK = colors.HexColor("#0D1117")
 INK_MUTED = colors.HexColor("#475569")
 SUBTLE = colors.HexColor("#64748B")
@@ -135,7 +135,7 @@ def _draw_page_chrome(canvas: Any, doc: Any) -> None:
     canvas.drawString(
         16 * mm,
         9.5 * mm,
-        "ClaimPulse  |  Spend Analysis & Reimbursement Statement  |  Read-only Gmail OAuth 2.0",
+        "CommuteKit  |  Spend Analysis & Reimbursement Statement  |  Read-only Gmail OAuth 2.0",
     )
     canvas.drawRightString(page_w - 16 * mm, 9.5 * mm, f"Page {doc.page}")
     canvas.restoreState()
@@ -148,7 +148,7 @@ def build_spend_analysis_pdf(
     user_email: str | None = None,
     user_name: str | None = None,
 ) -> bytes:
-    """Generates a branded ClaimPulse Spend Analysis PDF and returns raw bytes."""
+    """Generates a branded CommuteKit Spend Analysis PDF and returns raw bytes."""
     buf = io.BytesIO()
     page_w, _ = A4
     margin_x = 16 * mm
@@ -161,8 +161,8 @@ def build_spend_analysis_pdf(
         rightMargin=margin_x,
         topMargin=14 * mm,
         bottomMargin=20 * mm,
-        title=f"ClaimPulse Spend Analysis ({start_date.isoformat()} to {end_date.isoformat()})",
-        author="ClaimPulse",
+        title=f"CommuteKit Spend Analysis ({start_date.isoformat()} to {end_date.isoformat()})",
+        author="CommuteKit",
     )
 
     s_title = ParagraphStyle("title", fontName="Helvetica-Bold", fontSize=18, leading=21, textColor=WHITE)
@@ -193,7 +193,7 @@ def build_spend_analysis_pdf(
 
     story: list[Any] = []
 
-    # 1. Dark Branded Header Banner with ClaimPulse Logo
+    # 1. Dark Branded Header Banner with CommuteKit Logo
     logo_cell: Any = Paragraph("<b>CP</b>", s_title)
     if BRAND_ICON_PATH.exists():
         try:
@@ -215,7 +215,7 @@ def build_spend_analysis_pdf(
             [
                 logo_cell,
                 Paragraph(
-                    f'ClaimPulse<br/><font size="8.5" color="#6EE7B7"><b>Spend Analysis Statement</b></font>'
+                    f'CommuteKit<br/><font size="8.5" color="#6EE7B7"><b>Spend Analysis Statement</b></font>'
                     f'<br/><font size="7.2" color="#94A3B8">Prepared for {account_line}</font>',
                     s_title,
                 ),

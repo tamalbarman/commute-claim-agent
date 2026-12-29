@@ -39,7 +39,7 @@ jobs:
 
       - name: Scan dependencies for known CVEs (pip-audit)
         # TODO: Remove --ignore-vuln once Pillow >=13.1.0 is available on PyPI.
-        # CVE-2026-137940 affects ImageMath DIV_I/MOD_I on untrusted TIFFs; ClaimPulse
+        # CVE-2026-137940 affects ImageMath DIV_I/MOD_I on untrusted TIFFs; CommuteKit
         # only uses Pillow transitively via ReportLab to embed trusted icon.png.
         run: pip-audit -r requirements.txt --ignore-vuln CVE-2026-137940
 

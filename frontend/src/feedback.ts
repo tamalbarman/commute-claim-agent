@@ -21,7 +21,7 @@ export interface DiagnosticsContext {
  */
 export function buildDiagnosticsText(ctx: DiagnosticsContext): string {
   const lines: string[] = [
-    `App: ClaimPulse v${ctx.version || '2.0.0'}${ctx.gitSha ? ` (${ctx.gitSha})` : ''}`,
+    `App: CommuteKit v${ctx.version || '2.0.0'}${ctx.gitSha ? ` (${ctx.gitSha})` : ''}`,
     `Mode: ${ctx.mode || 'unknown'}`,
     `Time: ${new Date().toISOString()}`,
   ];

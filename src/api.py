@@ -652,7 +652,7 @@ def export_claims(
         return StreamingResponse(
             iter([pdf_bytes]),
             media_type="application/pdf",
-            headers={"Content-Disposition": f'attachment; filename="ClaimPulse_Spend_Analysis_{slug}.pdf"'},
+            headers={"Content-Disposition": f'attachment; filename="CommuteKit_Spend_Analysis_{slug}.pdf"'},
         )
     zip_bytes, xlsx_bytes, csv_bytes, _ = export_claim_package(
         user_email=sess.get("email"),

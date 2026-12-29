@@ -1,12 +1,12 @@
-<mxfile host="app.diagrams.net" modified="2026-12-24T06:47:00.000Z" agent="ClaimPulse" version="24.0.0" type="device">
-  <diagram id="claimpulse-v2-arch" name="ClaimPulse v2 System Design">
+<mxfile host="app.diagrams.net" modified="2026-12-24T06:47:00.000Z" agent="CommuteKit" version="24.0.0" type="device">
+  <diagram id="commutekit-v2-arch" name="CommuteKit v2 System Design">
     <mxGraphModel dx="1420" dy="880" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1600" pageHeight="1000" math="0" shadow="0">
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
 
         <!-- Title Banner -->
-        <mxCell id="title" value="ClaimPulse v2 — System Design &amp; Architecture&#xa;FastAPI + React 18 + Gmail OAuth 2.0 PKCE + SQLite + ReportLab PDF (Docker / Render)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#0D1117;strokeColor=#059669;strokeWidth=2;fontColor=#FFFFFF;fontSize=16;fontStyle=1;align=left;spacingLeft=20;" vertex="1" parent="1">
+        <mxCell id="title" value="CommuteKit v2 — System Design &amp; Architecture&#xa;FastAPI + React 18 + Gmail OAuth 2.0 PKCE + SQLite + ReportLab PDF (Docker / Render)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#0D1117;strokeColor=#059669;strokeWidth=2;fontColor=#FFFFFF;fontSize=16;fontStyle=1;align=left;spacingLeft=20;" vertex="1" parent="1">
           <mxGeometry x="40" y="30" width="1520" height="70" as="geometry" />
         </mxCell>
 
@@ -59,7 +59,7 @@
           <mxGeometry x="30" y="275" width="200" height="105" as="geometry" />
         </mxCell>
 
-        <mxCell id="mod_pdf" value="src/pdf_report.py&#xa;ReportLab A4 Insights PDF&#xa;ClaimPulse Brand Icon&#xa;(frontend/public/icon.png)&#xa;Statement Period &amp; GST Split" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#059669;fontSize=10.5;fontStyle=1;" vertex="1" parent="grp_api">
+        <mxCell id="mod_pdf" value="src/pdf_report.py&#xa;ReportLab A4 Insights PDF&#xa;CommuteKit Brand Icon&#xa;(frontend/public/icon.png)&#xa;Statement Period &amp; GST Split" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#059669;fontSize=10.5;fontStyle=1;" vertex="1" parent="grp_api">
           <mxGeometry x="250" y="275" width="210" height="105" as="geometry" />
         </mxCell>
 

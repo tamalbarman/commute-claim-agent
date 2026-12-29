@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="frontend/public/logo.png" alt="ClaimPulse" width="320" />
+<img src="frontend/public/logo.png" alt="CommuteKit" width="320" />
 
 ### Expense claims, without the spreadsheets.
 
@@ -19,11 +19,11 @@ A privacy-first, mobile-friendly web app that connects to Gmail, finds your ride
 
 ---
 
-## Why ClaimPulse?
+## Why CommuteKit?
 
 Every month, employees waste hours digging through Gmail for Uber invoices, downloading broadband bills, squinting at CGST/SGST splits, and pasting rows into Excel — only to miss a receipt or double-claim a ride.
 
-**ClaimPulse automates the entire workflow in one click:**
+**CommuteKit automates the entire workflow in one click:**
 - Connects securely with **read-only Google OAuth 2.0 (PKCE)**.
 - Scans Gmail PDF attachments **and** email-body / official receipt links.
 - Extracts **amounts, dates, GSTIN, CGST/SGST/IGST splits, ride times, and pickup → drop routes**.
@@ -56,7 +56,7 @@ Every month, employees waste hours digging through Gmail for Uber invoices, down
   - **Public Cloud Mode (`PUBLIC_MODE=true`)**: Google Sign-In landing gate, isolated per-user workspaces, `HttpOnly` session cookies, uploads & audit logs hidden.
   - **Local Studio Mode (`PUBLIC_MODE=false`)**: Single-user workspace with direct drag-and-drop PDF/TXT uploads and optional local Ollama support.
 
-> **Early Access (Personal Project):** ClaimPulse is a free, open-source (MIT) personal project currently in **Google OAuth Testing mode** (up to 100 test users). Use a **personal Gmail** account to sign in once added to the allowlist, or self-host locally with `PUBLIC_MODE=false`. Share bugs or ideas via the [feedback form](https://forms.gle/d2hCgZcstk3bTDwL7).
+> **Early Access (Personal Project):** CommuteKit is a free, open-source (MIT) personal project currently in **Google OAuth Testing mode** (up to 100 test users). Use a **personal Gmail** account to sign in once added to the allowlist, or self-host locally with `PUBLIC_MODE=false`. Share bugs or ideas via the [feedback form](https://forms.gle/d2hCgZcstk3bTDwL7).
 
 ---
 
@@ -91,7 +91,7 @@ flowchart LR
 
 ## Security & Privacy by Design
 
-- **Read-only Gmail scope** — ClaimPulse can never send, edit, or delete your emails.
+- **Read-only Gmail scope** — CommuteKit can never send, edit, or delete your emails.
 - **Strict sender-domain allowlist** — Gmail sync queries and header checks only inspect emails whose actual `From:` address (ignoring display names) matches an allowlisted provider domain (`uber.com`, `olacabs.com`, `rapido.bike`, `jio.com`, `airtel.in`, etc.).
 - **No password storage** — Authentication uses Google OAuth 2.0 with PKCE (`S256`) and CSRF `state` validation.
 - **Prompt-injection quarantine** — Untrusted receipt text is wrapped inside `<untrusted_receipt_text>` delimiters before any LLM call.
@@ -209,6 +209,37 @@ python -m unittest discover -s tests -p "test_*.py" -v
 # Frontend type-check & production build
 cd frontend && npm run build
 ```
+
+---
+
+## Local MCP Server (Optional)
+
+Connect AI tools like **Claude Desktop**, **Cursor**, **VS Code Copilot**, or **Antigravity** to your **local** CommuteKit workspace via the Model Context Protocol (`stdio`):
+
+```bash
+pip install mcp
+python -m src.mcp_server
+```
+
+Available tools:
+- `list_claims` — filter commute & broadband receipts by date, category, provider, route, or search term
+- `get_spend_summary` — total spend, GST split, provider share, and top route corridors
+- `export_claim_report` — build `.zip`, `.xlsx`, or `.csv` reports into local `data/exports/`
+
+*(Example MCP client config:)*
+```json
+{
+  "mcpServers": {
+    "commutekit": {
+      "command": "python",
+      "args": ["-m", "src.mcp_server"],
+      "cwd": "/path/to/commute-claim-agent"
+    }
+  }
+}
+```
+
+> **Security note:** `src/mcp_server.py` is strictly for local single-user mode (`PUBLIC_MODE=false`) and refuses to start when `PUBLIC_MODE=true`. No destructive delete tools are exposed.
 
 ---
 

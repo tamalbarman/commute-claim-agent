@@ -577,7 +577,7 @@ class TestApiEndpoints(unittest.TestCase):
         r_pdf = self.client.post("/api/export/pdf", json=payload)
         self.assertEqual(r_pdf.status_code, 200)
         self.assertEqual(r_pdf.headers["content-type"], "application/pdf")
-        self.assertIn("ClaimPulse_Spend_Analysis_", r_pdf.headers["content-disposition"])
+        self.assertIn("CommuteKit_Spend_Analysis_", r_pdf.headers["content-disposition"])
         self.assertTrue(r_pdf.content.startswith(b"%PDF-"))
         self.assertGreater(len(r_pdf.content), 2000)
 

@@ -25,7 +25,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const contentType = res.headers.get('content-type') || '';
   if (!contentType.includes('application/json')) {
     throw new Error(
-      'Unable to reach the ClaimPulse API server (received HTML instead of JSON). Verify VITE_API_URL or that the backend is running.'
+      'Unable to reach the CommuteKit API server (received HTML instead of JSON). Verify VITE_API_URL or that the backend is running.'
     );
   }
   return res.json() as Promise<T>;
@@ -128,7 +128,7 @@ export const api = {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    const prefix = fmt === 'pdf' ? 'ClaimPulse_Spend_Analysis' : 'Claim';
+    const prefix = fmt === 'pdf' ? 'CommuteKit_Spend_Analysis' : 'Claim';
     a.download = `${prefix}_${payload.start_date}_to_${payload.end_date}.${fmt}`;
     document.body.appendChild(a);
     a.click();

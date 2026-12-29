@@ -135,7 +135,7 @@ type DatePreset = '30d' | 'month' | '90d' | 'fy' | '1y';
 
 export default function App() {
   const [themeMode, setThemeMode] = useState<'system' | 'light' | 'dark'>(
-    () => (localStorage.getItem('claimpulse_theme') as 'system' | 'light' | 'dark') || 'system'
+    () => (localStorage.getItem('commutekit_theme') as 'system' | 'light' | 'dark') || 'system'
   );
   const [systemDark, setSystemDark] = useState(
     () => window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false
@@ -146,7 +146,7 @@ export default function App() {
     setThemeMode(next ? 'dark' : 'light');
   };
   const [seasonPref, setSeasonPref] = useState<SeasonPref>(
-    () => (localStorage.getItem('claimpulse_season') as SeasonPref) || 'auto'
+    () => (localStorage.getItem('commutekit_season') as SeasonPref) || 'auto'
   );
   const activeSeason: SeasonId = resolveSeason(seasonPref);
   const seasonMeta = SEASONS[activeSeason];
@@ -164,7 +164,7 @@ export default function App() {
     const qs = new URLSearchParams(window.location.search);
     if (qs.get('app') === '1') return false;
     if (qs.get('landing') === '1') return true;
-    return localStorage.getItem('claimpulse_local_entered') !== '1';
+    return localStorage.getItem('commutekit_local_entered') !== '1';
   });
 
   const [data, setData] = useState<ClaimsResponse | null>(null);
@@ -211,23 +211,23 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
-    localStorage.setItem('claimpulse_theme', themeMode);
+    localStorage.setItem('commutekit_theme', themeMode);
   }, [dark, themeMode]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-season', activeSeason);
-    localStorage.setItem('claimpulse_season', seasonPref);
+    localStorage.setItem('commutekit_season', seasonPref);
   }, [activeSeason, seasonPref]);
 
   useEffect(() => {
     if (!auth?.authenticated) return;
     try {
-      const prev = localStorage.getItem('claimpulse_last_login');
-      const recordedThisSession = sessionStorage.getItem('claimpulse_login_recorded') === '1';
+      const prev = localStorage.getItem('commutekit_last_login');
+      const recordedThisSession = sessionStorage.getItem('commutekit_login_recorded') === '1';
       if (!recordedThisSession) {
         setLastSignInLabel(formatLastSignIn(prev));
-        localStorage.setItem('claimpulse_last_login', new Date().toISOString());
-        sessionStorage.setItem('claimpulse_login_recorded', '1');
+        localStorage.setItem('commutekit_last_login', new Date().toISOString());
+        sessionStorage.setItem('commutekit_login_recorded', '1');
       } else if (prev) {
         setLastSignInLabel(formatLastSignIn(prev));
       }
@@ -359,9 +359,9 @@ export default function App() {
   };
 
   const redirectToLanding = useCallback((message?: string) => {
-    localStorage.removeItem('claimpulse_local_entered');
+    localStorage.removeItem('commutekit_local_entered');
     try {
-      sessionStorage.removeItem('claimpulse_login_recorded');
+      sessionStorage.removeItem('commutekit_login_recorded');
     } catch {
       // ignore
     }
@@ -683,7 +683,7 @@ export default function App() {
       bootElapsed < 3
         ? 'Loading workspace…'
         : bootElapsed < 10
-        ? 'Connecting to ClaimPulse server…'
+        ? 'Connecting to CommuteKit server…'
         : 'Waking up cloud server — this only happens after idle time…';
     return (
       <div className="min-h-screen season-canvas flex items-center justify-center px-6">
@@ -692,12 +692,12 @@ export default function App() {
             <span className="absolute -inset-3 rounded-[26px] bg-emerald-500/15 blur-xl animate-pulse" />
             <img
               src="/icon.png"
-              alt="ClaimPulse"
+              alt="CommuteKit"
               className="relative h-14 w-14 rounded-2xl shadow-xl ring-1 ring-black/5 dark:ring-white/10 object-cover animate-float"
             />
           </div>
           <div className="mt-5 text-[15px] font-bold tracking-tight text-[#0d1117] dark:text-white">
-            ClaimPulse
+            CommuteKit
           </div>
           <div className="mt-3 h-1 w-44 rounded-full bg-slate-200/80 dark:bg-white/10 overflow-hidden">
             <div className="boot-progress-bar h-full w-1/2 rounded-full bg-emerald-500" />
@@ -721,7 +721,7 @@ export default function App() {
         <div className="fintech-card max-w-sm w-full p-7 text-center space-y-4 animate-fade-up">
           <img
             src="/icon.png"
-            alt="ClaimPulse"
+            alt="CommuteKit"
             className="h-12 w-12 rounded-2xl mx-auto shadow-md object-cover"
           />
           <div>
@@ -755,7 +755,7 @@ export default function App() {
         onContinueLocal={
           !config?.public_mode
             ? () => {
-                localStorage.setItem('claimpulse_local_entered', '1');
+                localStorage.setItem('commutekit_local_entered', '1');
                 setShowLanding(false);
               }
             : undefined
@@ -813,11 +813,11 @@ export default function App() {
           >
             <img
               src="/icon.png"
-              alt="ClaimPulse"
+              alt="CommuteKit"
               className="h-7 w-7 sm:h-8 sm:w-8 rounded-lg sm:rounded-xl shadow-sm object-cover"
             />
             <span className="text-[15px] font-bold tracking-tight text-[#0d1117] dark:text-white">
-              ClaimPulse
+              CommuteKit
             </span>
           </button>
 

@@ -1,4 +1,4 @@
-"""Unit tests for the branded ClaimPulse Spend Analysis PDF generator."""
+"""Unit tests for the branded CommuteKit Spend Analysis PDF generator."""
 
 from __future__ import annotations
 
@@ -91,7 +91,7 @@ class TestPdfReport(unittest.TestCase):
         text = "\n".join(page.extract_text() or "" for page in reader.pages)
         self.assertTrue(BRAND_ICON_PATH.exists())
         self.assertGreaterEqual(len(reader.pages[0].images), 1)
-        self.assertIn("ClaimPulse", text)
+        self.assertIn("CommuteKit", text)
         self.assertIn("Spend Analysis Statement", text)
         self.assertIn("01 Dec 2026 - 31 Dec 2026", text)
         self.assertIn("Uber", text)

@@ -270,7 +270,7 @@ def _render_email_receipt_pdf(meta_lines: list[str], body_text: str) -> bytes:
     c.rect(0, height - header_h, width, header_h, stroke=0, fill=1)
     c.setFillColorRGB(1, 1, 1)
     c.setFont("Helvetica-Bold", 13)
-    c.drawString(margin_x, height - 10.5 * mm, "ClaimPulse - Email Receipt")
+    c.drawString(margin_x, height - 10.5 * mm, "CommuteKit - Email Receipt")
     c.setFont("Helvetica", 8)
     c.setFillColorRGB(0.78, 0.85, 0.96)
     c.drawRightString(width - margin_x, height - 10.2 * mm, "No PDF attachment in original email")

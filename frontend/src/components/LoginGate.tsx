@@ -156,8 +156,8 @@ export function LoginGate({ onSignIn, loading, oauthConfigured, error, onContinu
       <header className="sticky top-0 z-40 border-b border-black/[0.06] dark:border-white/[0.07] bg-white/85 dark:bg-[#090b10]/85 backdrop-blur-xl">
         <div className="mx-auto max-w-[1200px] px-5 sm:px-8 h-16 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <img src="/icon.png" alt="ClaimPulse" className="h-8 w-8 rounded-xl object-cover" />
-            <span className="text-[15px] font-bold tracking-[-0.02em]">ClaimPulse</span>
+            <img src="/icon.png" alt="CommuteKit" className="h-8 w-8 rounded-xl object-cover" />
+            <span className="text-[15px] font-bold tracking-[-0.02em]">CommuteKit</span>
           </div>
 
           <nav className="hidden md:flex items-center gap-8 text-[13px] font-medium text-slate-500 dark:text-slate-400">
@@ -190,7 +190,7 @@ export function LoginGate({ onSignIn, loading, oauthConfigured, error, onContinu
               </h1>
 
               <p className="text-[16px] sm:text-[19px] text-slate-500 dark:text-slate-400 max-w-md leading-[1.55]">
-                Connect Gmail once. ClaimPulse extracts fares, GST splits, and routes from your
+                Connect Gmail once. CommuteKit extracts fares, GST splits, and routes from your
                 ride &amp; broadband bills — then builds a clean claim ZIP in seconds.
               </p>
 
@@ -509,12 +509,12 @@ export function LoginGate({ onSignIn, loading, oauthConfigured, error, onContinu
                           Tamal Barman
                         </div>
                         <div className="text-xs text-slate-500 dark:text-slate-400">
-                          Creator &amp; Inventor of ClaimPulse
+                          Creator &amp; Inventor of CommuteKit
                         </div>
                       </div>
                     </div>
                     <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                      Designed and engineered ClaimPulse from scratch to turn messy inbox bills
+                      Designed and engineered CommuteKit from scratch to turn messy inbox bills
                       into effortless, audit-ready reimbursement packages — with privacy first.
                     </p>
                     <div className="flex flex-wrap items-center gap-4 pt-1">
@@ -554,12 +554,12 @@ export function LoginGate({ onSignIn, loading, oauthConfigured, error, onContinu
                     {
                       tag: '02 · The Idea',
                       title: 'Let software read the receipts so you never have to.',
-                      body: 'Every ride and broadband bill was already sitting in Gmail. The idea behind ClaimPulse was simple: use read-only Google OAuth 2.0 to find receipts automatically, combine deterministic parsing with safe AI fallback, and keep every file isolated under the user’s control.',
+                      body: 'Every ride and broadband bill was already sitting in Gmail. The idea behind CommuteKit was simple: use read-only Google OAuth 2.0 to find receipts automatically, combine deterministic parsing with safe AI fallback, and keep every file isolated under the user’s control.',
                     },
                     {
                       tag: '03 · Today',
                       title: 'From a personal script to a complete claim studio.',
-                      body: 'What began as a quick automation for my own commute claims grew into ClaimPulse — featuring real-time spend analytics, top route corridors, branded PDF statements, Excel/CSV reports, and one-click ZIP claim bundles.',
+                      body: 'What began as a quick automation for my own commute claims grew into CommuteKit — featuring real-time spend analytics, top route corridors, branded PDF statements, Excel/CSV reports, and one-click ZIP claim bundles.',
                     },
                   ].map((chapter) => (
                     <div key={chapter.tag} className="py-7 sm:py-8 grid sm:grid-cols-12 gap-3 sm:gap-6">
@@ -619,8 +619,8 @@ export function LoginGate({ onSignIn, loading, oauthConfigured, error, onContinu
       <footer className="border-t border-black/[0.06] dark:border-white/[0.07] bg-white dark:bg-[#090b10] py-8">
         <div className="mx-auto max-w-[1200px] px-5 sm:px-8 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-400">
           <div className="flex items-center gap-2 font-semibold text-slate-700 dark:text-slate-200">
-            <img src="/icon.png" alt="ClaimPulse" className="h-5 w-5 rounded-md object-cover" />
-            ClaimPulse
+            <img src="/icon.png" alt="CommuteKit" className="h-5 w-5 rounded-md object-cover" />
+            CommuteKit
           </div>
           <div>
             Created by{' '}
