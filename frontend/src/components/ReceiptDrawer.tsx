@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { ArrowRight, Calendar, Check, Clock, Copy, FileText, Hash, Receipt, ShieldCheck, Trash2, X } from 'lucide-react';
+import { ArrowRight, Calendar, Check, Clock, Copy, ExternalLink, FileText, Hash, MessageSquareWarning, Receipt, ShieldCheck, Trash2, X } from 'lucide-react';
+import { buildDiagnosticsText, FEEDBACK_FORM_URL } from '../feedback';
 import { BrandLogo } from './BrandLogo';
 import type { ClaimRow } from '../types';
 
@@ -9,6 +10,9 @@ interface Props {
   selected: boolean;
   onToggleSelect: (id: string) => void;
   onDelete: (id: string) => Promise<void>;
+  appVersion?: string;
+  gitSha?: string | null;
+  mode?: string;
 }
 
 function fmtINR(val: number): string {
@@ -20,7 +24,16 @@ function fmtINR(val: number): string {
   }).format(val || 0);
 }
 
-export function ReceiptDrawer({ claim, onClose, selected, onToggleSelect, onDelete }: Props) {
+export function ReceiptDrawer({
+  claim,
+  onClose,
+  selected,
+  onToggleSelect,
+  onDelete,
+  appVersion,
+  gitSha,
+  mode,
+}: Props) {
   const [confirming, setConfirming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -235,6 +248,56 @@ export function ReceiptDrawer({ claim, onClose, selected, onToggleSelect, onDele
                   </span>
                 </div>
               )}
+            </div>
+          </div>
+          {/* Report Issue */}
+          <div className="rounded-xl border border-dashed border-slate-200 dark:border-white/[0.1] p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
+              <MessageSquareWarning className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+              Wrong provider or missing route?
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  copyValue(
+                    'diagnostics',
+                    buildDiagnosticsText({
+                      version: appVersion,
+                      gitSha,
+                      mode,
+                      view: 'receipt-drawer',
+                      provider: claim.provider,
+                      category: claim.category,
+                      claimDate: claim.claim_date,
+                      hasRoute: Boolean(claim.pickup || claim.drop),
+                      isEmailRenderedPdf: (claim.source_file || '').toLowerCase().includes('email_receipt_'),
+                    })
+                  )
+                }
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300 transition"
+              >
+                {copiedKey === 'diagnostics' ? (
+                  <>
+                    <Check className="h-3 w-3 text-emerald-500" />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" />
+                    Copy info
+                  </>
+                )}
+              </button>
+              <a
+                href={FEEDBACK_FORM_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-600 dark:bg-white/10 dark:hover:bg-white/20 transition"
+              >
+                Report
+                <ExternalLink className="h-3 w-3" />
+              </a>
             </div>
           </div>
         </div>

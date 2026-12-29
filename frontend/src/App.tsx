@@ -21,7 +21,9 @@ import {
   CheckCircle2,
   ChevronRight,
   Circle,
+  Copy,
   Download,
+  ExternalLink,
   FileArchive,
   FileSpreadsheet,
   FileText,
@@ -30,6 +32,7 @@ import {
   LogOut,
   MapPin,
   Maximize2,
+  MessageSquareWarning,
   Moon,
   Receipt,
   RefreshCw,
@@ -48,6 +51,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from './api';
+import { buildDiagnosticsText, FEEDBACK_FORM_URL } from './feedback';
 import { BrandLogo } from './components/BrandLogo';
 import { CommandPalette } from './components/CommandPalette';
 import { LegalModal, type LegalTab } from './components/LegalModal';
@@ -141,6 +145,7 @@ export default function App() {
   const [retentionDays, setRetentionDays] = useState(30);
   const [exportBusy, setExportBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [diagCopied, setDiagCopied] = useState(false);
 
   // Filters
   const [startDate, setStartDate] = useState(defaultStartISO());
@@ -1221,6 +1226,59 @@ export default function App() {
                       {deletingAccount ? 'Deleting…' : 'Delete Account & Data'}
                     </button>
                   )}
+                </div>
+              </div>
+              <div className="fintech-card p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <h2 className="text-sm font-bold flex items-center gap-2">
+                    <MessageSquareWarning className="h-4 w-4 text-amber-500" />
+                    Report an Issue &amp; Feedback
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Found a wrong provider, missing route, or sync problem? Copy your diagnostic snippet (no private emails or PDFs included) and submit it in the form.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const snippet = buildDiagnosticsText({
+                        version: config?.version,
+                        gitSha: config?.git_sha,
+                        mode: config?.public_mode ? 'public' : 'local',
+                        view: activeNav,
+                      });
+                      try {
+                        await navigator.clipboard.writeText(snippet);
+                        setDiagCopied(true);
+                        setTimeout(() => setDiagCopied(false), 1800);
+                      } catch {
+                        showToast('Could not copy diagnostics.');
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-black/[0.08] dark:border-white/[0.12] px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-black/[0.03] dark:hover:bg-white/[0.06] transition"
+                  >
+                    {diagCopied ? (
+                      <>
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        Copy Diagnostics
+                      </>
+                    )}
+                  </button>
+                  <a
+                    href={FEEDBACK_FORM_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-full bg-slate-900 dark:bg-emerald-500 px-4 py-2 text-xs font-semibold text-white dark:text-slate-950 hover:bg-slate-800 dark:hover:bg-emerald-400 transition"
+                  >
+                    Open Feedback Form
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
                 </div>
               </div>
             </section>
@@ -2656,6 +2714,17 @@ export default function App() {
         <div className="fixed top-16 lg:top-auto lg:bottom-7 right-4 left-4 sm:left-auto z-50 inline-flex items-center justify-center sm:justify-start gap-2.5 rounded-full bg-[#0d1117]/95 dark:bg-white/95 backdrop-blur-xl text-white dark:text-[#0d1117] pl-4 pr-3 py-2.5 text-xs font-semibold shadow-2xl animate-fade-up">
           <CheckCircle2 className="h-4 w-4 text-emerald-400 dark:text-emerald-600 shrink-0" />
           <span>{toast}</span>
+          {/fail|error|unable|denied/i.test(toast) && (
+            <a
+              href={FEEDBACK_FORM_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded-full bg-white/15 dark:bg-black/10 px-2.5 py-0.5 text-[11px] font-semibold hover:bg-white/25 dark:hover:bg-black/20 transition shrink-0"
+            >
+              Report
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          )}
           <button
             type="button"
             onClick={() => setToast(null)}
@@ -2673,6 +2742,9 @@ export default function App() {
         selected={activeClaim ? selectedIds.has(activeClaim.id) : false}
         onToggleSelect={toggleOne}
         onDelete={async (id) => handleDeleteClaims([id])}
+        appVersion={config?.version}
+        gitSha={config?.git_sha}
+        mode={config?.public_mode ? 'public' : 'local'}
       />
 
       <SyncModal
