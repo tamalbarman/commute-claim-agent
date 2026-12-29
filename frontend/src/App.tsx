@@ -963,6 +963,38 @@ export default function App() {
             )}
           </div>
 
+          {/* Actionable Review Queue Nudge Banner (Overview) */}
+          {activeNav === 'overview' && !loadingClaims && needsReviewCount > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setNeedsReviewOnly(true);
+                setActiveNav('claims');
+              }}
+              className="w-full flex items-center justify-between gap-3 rounded-2xl border border-amber-500/25 bg-amber-50/85 hover:bg-amber-50 dark:border-amber-400/25 dark:bg-amber-500/10 dark:hover:bg-amber-500/15 px-4 py-3 text-left transition active:scale-[0.99] animate-fade-up"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 text-xs font-bold tabular-nums">
+                  {needsReviewCount}
+                </span>
+                <div className="min-w-0">
+                  <div className="text-xs sm:text-[13px] font-semibold text-amber-950 dark:text-amber-100 truncate">
+                    {needsReviewCount === 1
+                      ? '1 receipt needs a quick check'
+                      : `${needsReviewCount} receipts need a quick check`}
+                  </div>
+                  <div className="text-[11px] text-amber-800/80 dark:text-amber-300/80 truncate">
+                    Missing route or email-rendered PDF — review before exporting
+                  </div>
+                </div>
+              </div>
+              <span className="inline-flex items-center gap-1 rounded-full bg-amber-600 text-white px-3 py-1.5 text-[11px] font-semibold shrink-0">
+                Review
+                <ChevronRight className="h-3.5 w-3.5" />
+              </span>
+            </button>
+          )}
+
           {/* SaaS Onboarding Checklist (shows when workspace is empty) */}
           {activeNav === 'overview' && !loadingClaims && claims.length === 0 && (
             <section className="fintech-card p-5 sm:p-6 animate-fade-up">
@@ -2733,39 +2765,43 @@ export default function App() {
         </main>
       </div>
 
-      {/* Floating Pill Selection Dock (perfectly dead-center with top-nav layout) */}
+      {/* Floating Pill Selection Dock (one-thumb export CTA) */}
       {selectedIds.size > 0 && (
-        <div className="fixed bottom-[calc(76px+env(safe-area-inset-bottom))] lg:bottom-7 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-1.5rem)] sm:w-[calc(100%-2rem)] max-w-md flex items-center justify-between gap-3 rounded-full bg-[#0d1117]/95 dark:bg-white/95 backdrop-blur-xl px-4 sm:px-5 py-2.5 text-white dark:text-[#0d1117] shadow-2xl">
-          <div className="text-xs flex items-center gap-2 min-w-0">
-            <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-emerald-500 text-white px-1.5 text-[11px] font-bold shrink-0">
+        <div className="fixed bottom-[calc(76px+env(safe-area-inset-bottom))] lg:bottom-7 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-1.5rem)] sm:w-[calc(100%-2rem)] max-w-md flex items-center justify-between gap-2.5 rounded-full bg-[#0d1117]/95 dark:bg-white/95 backdrop-blur-xl px-3.5 sm:px-4 py-2 text-white dark:text-[#0d1117] shadow-2xl animate-fade-up">
+          <div className="text-xs flex items-center gap-2 min-w-0 pl-0.5">
+            <span className="inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-emerald-500 text-white px-1.5 text-[11px] font-bold shrink-0 tabular-nums">
               {selectedIds.size}
             </span>
-            <span className="font-bold tabular-nums text-sm truncate">
-              {formatINR(selectedTotal)}
-            </span>
+            <div className="min-w-0 leading-tight">
+              <div className="font-bold tabular-nums text-[13px] truncate">
+                {formatINR(selectedTotal)}
+              </div>
+              <div className="text-[10px] opacity-60 hidden sm:block">selected</div>
+            </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={handleBulkDelete}
               title="Delete selected receipts"
-              className="inline-flex items-center justify-center rounded-full bg-rose-500/20 text-rose-300 dark:bg-rose-500/15 dark:text-rose-600 p-2 hover:bg-rose-500/35 transition"
+              aria-label="Delete selected receipts"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-rose-500/20 text-rose-300 dark:bg-rose-500/15 dark:text-rose-600 hover:bg-rose-500/35 active:scale-95 transition"
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              <Trash2 className="h-4 w-4" />
             </button>
             <button
               type="button"
               onClick={() => handleExport('zip')}
               disabled={exportBusy !== null}
-              className="inline-flex items-center gap-1.5 rounded-full bg-white dark:bg-[#0d1117] px-3.5 py-1.5 text-xs font-bold text-[#0d1117] dark:text-white hover:opacity-90 disabled:opacity-50"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full bg-emerald-500 hover:bg-emerald-400 px-3.5 py-1.5 text-xs font-bold text-white active:scale-[0.96] disabled:opacity-50 transition"
             >
               <FileArchive className="h-3.5 w-3.5" />
-              Export ZIP
+              Export {selectedIds.size}
             </button>
             <button
               type="button"
               onClick={() => setSelectedIds(new Set())}
-              className="p-1 opacity-60 hover:opacity-100"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-full opacity-65 hover:opacity-100 active:scale-95 transition"
               aria-label="Clear selection"
             >
               <X className="h-4 w-4" />
@@ -2881,6 +2917,15 @@ export default function App() {
         onToggleSelect={toggleOne}
         onDelete={async (id) => handleDeleteClaims([id])}
         onUpdate={handleUpdateClaim}
+        hasNextReview={Boolean(
+          activeClaim &&
+            claims.some((c) => c.id !== activeClaim.id && claimNeedsReview(c))
+        )}
+        onSaveAndNext={async (id, payload) => {
+          await handleUpdateClaim(id, payload);
+          const next = claims.find((c) => c.id !== id && claimNeedsReview(c)) || null;
+          setActiveClaim(next);
+        }}
         appVersion={config?.version}
         gitSha={config?.git_sha}
         mode={config?.public_mode ? 'public' : 'local'}

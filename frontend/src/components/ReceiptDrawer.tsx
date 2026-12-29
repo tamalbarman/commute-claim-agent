@@ -15,6 +15,11 @@ interface Props {
     id: string,
     payload: { provider?: string; category?: string; pickup?: string; drop?: string }
   ) => Promise<void>;
+  hasNextReview?: boolean;
+  onSaveAndNext?: (
+    id: string,
+    payload: { provider?: string; category?: string; pickup?: string; drop?: string }
+  ) => Promise<void>;
   appVersion?: string;
   gitSha?: string | null;
   mode?: string;
@@ -36,6 +41,8 @@ export function ReceiptDrawer({
   onToggleSelect,
   onDelete,
   onUpdate,
+  hasNextReview = false,
+  onSaveAndNext,
   appVersion,
   gitSha,
   mode,
@@ -68,16 +75,21 @@ export function ReceiptDrawer({
   const isEmailReceipt = isEmailRenderedReceipt(claim.source_file);
   const fileUrl = api.getClaimFileUrl(claim.id);
 
-  const handleSaveEdit = async () => {
+  const handleSaveEdit = async (advance = false) => {
     if (!onUpdate) return;
     setSaving(true);
     try {
-      await onUpdate(claim.id, {
+      const payload = {
         provider: editProvider.trim() || claim.provider,
         category: editCategory,
         pickup: editPickup.trim(),
         drop: editDrop.trim(),
-      });
+      };
+      if (advance && onSaveAndNext) {
+        await onSaveAndNext(claim.id, payload);
+      } else {
+        await onUpdate(claim.id, payload);
+      }
       setEditing(false);
     } finally {
       setSaving(false);
@@ -111,10 +123,10 @@ export function ReceiptDrawer({
   return (
     <div className="fixed inset-0 z-50 flex items-end md:items-stretch md:justify-end">
       <div
-        className="fixed inset-0 bg-slate-950/40 backdrop-blur-[2px] transition-opacity"
+        className="fixed inset-0 bg-slate-950/45 backdrop-blur-[2px] animate-backdrop-fade"
         onClick={onClose}
       />
-      <aside className="relative z-10 w-full md:max-w-md bg-white dark:bg-[#11141c] rounded-t-3xl md:rounded-none max-h-[90dvh] md:max-h-full md:h-full shadow-2xl border-t md:border-t-0 md:border-l border-slate-200/80 dark:border-white/10 flex flex-col">
+      <aside className="relative z-10 w-full md:max-w-md bg-white dark:bg-[#11141c] rounded-t-3xl md:rounded-none max-h-[90dvh] md:max-h-full md:h-full shadow-2xl border-t md:border-t-0 md:border-l border-slate-200/80 dark:border-white/10 flex flex-col animate-drawer-enter">
         {/* Mobile grab handle */}
         <div className="md:hidden flex justify-center pt-2.5 pb-1">
           <span className="h-1 w-10 rounded-full bg-slate-300 dark:bg-white/20" />
@@ -306,23 +318,34 @@ export function ReceiptDrawer({
                   className="w-full rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0d1117] px-2.5 py-1.5 text-xs"
                 />
               </label>
-              <div className="flex justify-end gap-2 pt-1">
+              <div className="flex flex-wrap justify-end gap-2 pt-1.5">
                 <button
                   type="button"
                   onClick={() => setEditing(false)}
                   disabled={saving}
-                  className="rounded-lg border border-slate-200 dark:border-white/10 px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300"
+                  className="min-h-[38px] rounded-xl border border-slate-200 dark:border-white/10 px-3.5 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 active:scale-[0.97] transition"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
-                  onClick={handleSaveEdit}
+                  onClick={() => handleSaveEdit(false)}
                   disabled={saving}
-                  className="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                  className="min-h-[38px] rounded-xl bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 active:scale-[0.97] disabled:opacity-50 transition"
                 >
                   {saving ? 'Saving…' : 'Save'}
                 </button>
+                {hasNextReview && onSaveAndNext && (
+                  <button
+                    type="button"
+                    onClick={() => handleSaveEdit(true)}
+                    disabled={saving}
+                    className="min-h-[38px] rounded-xl bg-[#0d1117] dark:bg-white px-4 py-1.5 text-xs font-semibold text-white dark:text-[#0d1117] hover:opacity-90 active:scale-[0.97] disabled:opacity-50 transition inline-flex items-center gap-1"
+                  >
+                    Save &amp; Next
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
             </div>
           )}
