@@ -19,6 +19,21 @@ A privacy-first, mobile-friendly web app that connects to Gmail, finds your ride
 
 ---
 
+## Screenshots
+
+<p align="center">
+  <img src="doc/screenshots/overview.png" alt="CommuteKit Overview Dashboard" width="100%" />
+</p>
+
+<p align="center">
+  <img src="doc/screenshots/insights.png" alt="CommuteKit Spend Analysis & Insights" width="49%" />
+  <img src="doc/screenshots/activity.png" alt="CommuteKit Activity Feed & Review Queue" width="49%" />
+</p>
+
+*(Personal route addresses and ride IDs are blurred for privacy.)*
+
+---
+
 ## Why CommuteKit?
 
 Every month, employees waste hours digging through Gmail for Uber invoices, downloading broadband bills, squinting at CGST/SGST splits, and pasting rows into Excel — only to miss a receipt or double-claim a ride.
