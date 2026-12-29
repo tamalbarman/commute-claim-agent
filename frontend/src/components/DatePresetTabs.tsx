@@ -67,7 +67,7 @@ export function DatePresetTabs<T extends string>({
       ref={containerRef}
       role="tablist"
       aria-label="Date range presets"
-      className="relative inline-flex items-center rounded-full bg-white dark:bg-[#12151c] p-1 border border-black/[0.06] dark:border-white/[0.07] shadow-sm select-none"
+      className="relative inline-flex max-w-full items-center overflow-x-auto no-scrollbar rounded-full bg-white dark:bg-[#12151c] p-1 border border-black/[0.06] dark:border-white/[0.07] shadow-sm select-none"
     >
       {/* Sliding active pill */}
       <span
@@ -96,7 +96,7 @@ export function DatePresetTabs<T extends string>({
             role="tab"
             aria-selected={active}
             onClick={() => onChange(opt.id)}
-            className={`relative z-10 rounded-full px-3 py-1 text-[11px] font-semibold transition-[color,transform] duration-200 ease-out active:scale-[0.94] focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 ${
+            className={`relative z-10 whitespace-nowrap shrink-0 rounded-full px-3 sm:px-3.5 py-1.5 sm:py-1 text-[11px] font-semibold transition-[color,transform] duration-200 ease-out active:scale-[0.94] focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 ${
               active
                 ? 'text-white dark:text-[#0d1117]'
                 : 'text-slate-500 hover:text-[#0d1117] dark:text-slate-400 dark:hover:text-white'

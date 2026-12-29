@@ -913,12 +913,12 @@ export default function App() {
       <div className="flex-1 min-w-0 relative z-10">
         <main
           key={activeNav}
-          className="mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8 pt-5 sm:pt-7 pb-28 lg:pb-16 space-y-5 sm:space-y-6 animate-fade-up"
+          className="mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8 pt-4 sm:pt-6 lg:pt-7 pb-[calc(6.75rem+env(safe-area-inset-bottom))] lg:pb-16 space-y-5 sm:space-y-6 animate-fade-up"
         >
-          {/* Desktop Page Greeting + Quick Date Presets */}
-          <div className="hidden lg:flex items-end justify-between gap-4">
-            <div>
-              <h1 className="text-[28px] font-bold tracking-[-0.03em] text-[#0d1117] dark:text-white leading-tight">
+          {/* Responsive Page Greeting + Quick Date Presets (mobile, tablet & desktop) */}
+          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3 lg:gap-4">
+            <div className="min-w-0">
+              <h1 className="text-[22px] sm:text-[26px] lg:text-[28px] font-bold tracking-[-0.03em] text-[#0d1117] dark:text-white leading-tight">
                 {activeNav === 'overview'
                   ? greetingName
                   : activeNav === 'claims'
@@ -927,7 +927,7 @@ export default function App() {
                   ? 'Insights'
                   : 'Settings'}
               </h1>
-              <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums truncate">
                 {activeNav === 'settings'
                   ? 'Account, extraction engine & privacy controls'
                   : activeNav === 'overview'
@@ -936,11 +936,11 @@ export default function App() {
               </p>
             </div>
             {activeNav !== 'settings' && (
-              <div className="flex items-center gap-2.5 flex-wrap">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-2.5 max-w-full">
                 {activeNav === 'overview' && (
                   <span
                     key={`${startDate}-${endDate}`}
-                    className={`text-xs font-medium text-slate-400 dark:text-slate-500 tabular-nums animate-range-swap transition-opacity duration-200 ${
+                    className={`text-[11px] sm:text-xs font-medium text-slate-400 dark:text-slate-500 tabular-nums animate-range-swap transition-opacity duration-200 ${
                       loadingClaims ? 'opacity-60' : 'opacity-100'
                     }`}
                   >
@@ -2735,7 +2735,7 @@ export default function App() {
 
       {/* Floating Pill Selection Dock (perfectly dead-center with top-nav layout) */}
       {selectedIds.size > 0 && (
-        <div className="fixed bottom-[78px] md:bottom-7 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-2rem)] max-w-md flex items-center justify-between gap-3 rounded-full bg-[#0d1117]/95 dark:bg-white/95 backdrop-blur-xl px-5 py-2.5 text-white dark:text-[#0d1117] shadow-2xl">
+        <div className="fixed bottom-[calc(76px+env(safe-area-inset-bottom))] lg:bottom-7 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-1.5rem)] sm:w-[calc(100%-2rem)] max-w-md flex items-center justify-between gap-3 rounded-full bg-[#0d1117]/95 dark:bg-white/95 backdrop-blur-xl px-4 sm:px-5 py-2.5 text-white dark:text-[#0d1117] shadow-2xl">
           <div className="text-xs flex items-center gap-2 min-w-0">
             <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-emerald-500 text-white px-1.5 text-[11px] font-bold shrink-0">
               {selectedIds.size}
@@ -2836,7 +2836,7 @@ export default function App() {
 
       {/* Toast */}
       {toast && (
-        <div className="fixed top-16 lg:top-auto lg:bottom-7 right-4 left-4 sm:left-auto z-50 inline-flex items-center justify-center sm:justify-start gap-2.5 rounded-full bg-[#0d1117]/95 dark:bg-white/95 backdrop-blur-xl text-white dark:text-[#0d1117] pl-4 pr-3 py-2.5 text-xs font-semibold shadow-2xl animate-fade-up">
+        <div className="fixed top-[calc(4rem+env(safe-area-inset-top))] lg:top-auto lg:bottom-7 right-4 left-4 sm:left-auto z-50 inline-flex items-center justify-center sm:justify-start gap-2.5 rounded-full bg-[#0d1117]/95 dark:bg-white/95 backdrop-blur-xl text-white dark:text-[#0d1117] pl-4 pr-3 py-2.5 text-xs font-semibold shadow-2xl animate-fade-up">
           <CheckCircle2 className="h-4 w-4 text-emerald-400 dark:text-emerald-600 shrink-0" />
           <span>{toast}</span>
           {undoIds && undoIds.length > 0 && (
