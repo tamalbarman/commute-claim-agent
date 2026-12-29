@@ -12,7 +12,7 @@ A privacy-first, mobile-friendly web app that connects to Gmail, finds your ride
 ![React](https://img.shields.io/badge/Frontend-React%2018%20%2B%20Vite-2563EB?style=flat-square&logo=react&logoColor=white)
 ![Tailwind](https://img.shields.io/badge/UI-Tailwind%20CSS-0EA5E9?style=flat-square&logo=tailwindcss&logoColor=white)
 ![OAuth 2.0](https://img.shields.io/badge/Auth-Google%20OAuth%202.0%20PKCE-111827?style=flat-square&logo=google&logoColor=white)
-![Docker](https://img.shields.io/badge/Deploy-Render%20%2B%20Vercel%20(%240%2Fmo)-4F46E5?style=flat-square)
+![Docker](https://img.shields.io/badge/Deploy-Render%20%2B%20Vercel%20(%E2%82%B90%2Fmo)-4F46E5?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-10B981?style=flat-square)
 
 </div>
@@ -84,7 +84,7 @@ flowchart LR
 | **Extraction** | `pypdf`, Deterministic Rule Engine, Gemini / Groq (optional), Ollama (local) |
 | **Data & Reports** | SQLite (parameterized queries), `pandas`, `openpyxl`, `zipfile` |
 | **Auth & Security** | Google OAuth 2.0 PKCE (`gmail.readonly`), `HttpOnly` session cookies, SHA-256 dedupe |
-| **Hosting (\$0/mo)** | Vercel (Frontend CDN) + Render (Docker Web Service) |
+| **Hosting (₹0/mo)** | Vercel (Frontend CDN) + Render (Docker Web Service) |
 | **CI / Security** | GitHub Actions, `pip-audit`, `gitleaks`, Vite production build check |
 
 ---
@@ -151,7 +151,7 @@ Open **`http://localhost:5173`** (Vite proxies `/api` → `http://localhost:8000
 
 ---
 
-## Free Cloud Deployment (\$0/month)
+## Free Cloud Deployment (₹0/month)
 
 | Service | Platform | Config File |
 |---|---|---|
