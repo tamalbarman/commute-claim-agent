@@ -48,11 +48,15 @@ Every month, employees waste hours digging through Gmail for Uber invoices, down
 - **Ultra-Clean Fintech UI**: Inspired by Mercury & Revolut — bold tabular balances, smooth Trend/Bars toggle, merchant share donut chart, and month-grouped activity feeds.
 - **Mobile-First & Responsive**: Designed for phones first with a fixed bottom navigation bar, tappable receipt cards (zero horizontal table scrolling), and slide-up bottom sheets — while scaling seamlessly to tablets and desktops.
 - **Smart Hybrid Extraction**: Fast deterministic regex/rule engine runs first; optional free-tier Cloud LLM fallback (**Gemini** or **Groq**) or local **Ollama** handles messy edge cases automatically.
-- **Deep Reimbursement Filters**: Filter by date range, financial year, category, merchant, pickup/drop route, **Up / Down** trip direction, office days, or late-night rides.
+- **Human-in-the-Loop Controls**: Built-in **Review Queue** for receipts needing a quick check, inline quick-edit, **Undo delete**, and a **30-day Recycle Bin** — automation does the heavy lifting while you stay in control.
+- **Branded A4 Insights PDF & Deep Filters**: Generate ReportLab spend-analysis statements, filter by date range, financial year, category, merchant, pickup/drop route, **Up / Down** trip direction, office days, or late-night rides.
 - **Selective Bulk Export**: Check individual receipts, see your live selected ₹ total in the floating dock, and download a clean `.zip`, `.xlsx`, or `.csv`.
+- **PWA-Ready & Feedback-Friendly**: Installable web app manifest, live PDF preview, and privacy-safe one-click diagnostics + feedback form.
 - **Two Runtime Modes**:
   - **Public Cloud Mode (`PUBLIC_MODE=true`)**: Google Sign-In landing gate, isolated per-user workspaces, `HttpOnly` session cookies, uploads & audit logs hidden.
   - **Local Studio Mode (`PUBLIC_MODE=false`)**: Single-user workspace with direct drag-and-drop PDF/TXT uploads and optional local Ollama support.
+
+> **Early Access (Personal Project):** ClaimPulse is a free, open-source (MIT) personal project currently in **Google OAuth Testing mode** (up to 100 test users). Use a **personal Gmail** account to sign in once added to the allowlist, or self-host locally with `PUBLIC_MODE=false`. Share bugs or ideas via the [feedback form](https://forms.gle/d2hCgZcstk3bTDwL7).
 
 ---
 
@@ -106,7 +110,7 @@ flowchart LR
 
 ### 1. Clone & configure environment
 ```bash
-git clone https://github.com/your-username/commute-claim-agent.git
+git clone https://github.com/tamalbarman/commute-claim-agent.git
 cd commute-claim-agent
 cp .env.example .env
 ```
@@ -208,6 +212,6 @@ cd frontend && npm run build
 
 ---
 
-## License
+## License & Creator
 
-Released under the [MIT License](LICENSE). Feel free to fork, adapt, and reference it for your own automation projects.
+Built as a personal open-source project by [Tamal Barman](https://www.linkedin.com/in/tammalbarman/) and released under the [MIT License](LICENSE). Feel free to fork, adapt, and reference it for your own automation projects.
