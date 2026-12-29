@@ -772,6 +772,104 @@ def purge_claims_for_user(
         conn.close()
 
 
+def update_claim_for_user(
+    user_email: str | None,
+    claim_id: str,
+    provider: str | None = None,
+    category: str | None = None,
+    pickup: str | None = None,
+    drop: str | None = None,
+) -> bool:
+    """Updates editable display fields for a claim inside the user's isolated SQLite ledger."""
+    clean_id = (claim_id or "").strip()
+    if not clean_id:
+        return False
+    import sqlite3
+
+    workspace = get_workspace_paths(user_email)
+    db_path = workspace["db_path"]
+    if not db_path.exists():
+        return False
+    _ensure_deleted_at_column(db_path)
+
+    updates: list[str] = []
+    params: list[Any] = []
+    if provider is not None:
+        clean_prov = provider.strip()[:80]
+        if clean_prov:
+            updates.append("provider = ?")
+            params.append(clean_prov)
+    if category is not None:
+        cat_low = category.strip().lower()
+        if cat_low in ("commute", "broadband"):
+            updates.append("category = ?")
+            params.append(cat_low)
+    if pickup is not None:
+        updates.append("pickup = ?")
+        params.append(pickup.strip()[:240])
+    if drop is not None:
+        updates.append("drop_loc = ?")
+        params.append(drop.strip()[:240])
+
+    if not updates:
+        return False
+
+    params.append(clean_id)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        cur = conn.execute(
+            f"UPDATE claims SET {', '.join(updates)} WHERE file_hash = ?",
+            params,
+        )
+        conn.commit()
+        return (cur.rowcount or 0) > 0
+    finally:
+        conn.close()
+
+
+def find_claim_file_for_user(user_email: str | None, claim_id: str) -> Path | None:
+    """Safely locates the receipt PDF file for a claim inside the user's isolated workspace."""
+    clean_id = (claim_id or "").strip()
+    if not clean_id:
+        return None
+    import sqlite3
+
+    workspace = get_workspace_paths(user_email)
+    db_path = workspace["db_path"]
+    if not db_path.exists():
+        return None
+
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    try:
+        row = conn.execute(
+            "SELECT source_file FROM claims WHERE file_hash = ? LIMIT 1",
+            (clean_id,),
+        ).fetchone()
+    finally:
+        conn.close()
+
+    if not row or not row["source_file"]:
+        return None
+
+    filename = Path(str(row["source_file"])).name
+    if not filename or ".." in filename or "/" in filename or "\\" in filename:
+        return None
+
+    for root_dir in (workspace["claims_dir"], workspace["data_dir"] / "uploads"):
+        if not root_dir.exists():
+            continue
+        root_resolved = root_dir.resolve()
+        direct = (root_resolved / filename).resolve()
+        if direct.is_relative_to(root_resolved) and direct.is_file():
+            return direct
+        for candidate in root_resolved.rglob(filename):
+            resolved = candidate.resolve()
+            if resolved.is_relative_to(root_resolved) and resolved.is_file():
+                return resolved
+    return None
+
+
 def export_claim_package(
     user_email: str | None,
     claim_ids: list[str] | None,

@@ -1,6 +1,7 @@
-import { useState } from 'react';
-import { ArrowRight, Calendar, Check, Clock, Copy, ExternalLink, FileText, Hash, MessageSquareWarning, Receipt, ShieldCheck, Trash2, X } from 'lucide-react';
-import { buildDiagnosticsText, FEEDBACK_FORM_URL } from '../feedback';
+import { useEffect, useState } from 'react';
+import { ArrowRight, Calendar, Check, Clock, Copy, ExternalLink, Eye, EyeOff, FileText, Hash, MessageSquareWarning, Pencil, Receipt, ShieldCheck, Trash2, X } from 'lucide-react';
+import { api } from '../api';
+import { buildDiagnosticsText, FEEDBACK_FORM_URL, isEmailRenderedReceipt } from '../feedback';
 import { BrandLogo } from './BrandLogo';
 import type { ClaimRow } from '../types';
 
@@ -10,6 +11,10 @@ interface Props {
   selected: boolean;
   onToggleSelect: (id: string) => void;
   onDelete: (id: string) => Promise<void>;
+  onUpdate?: (
+    id: string,
+    payload: { provider?: string; category?: string; pickup?: string; drop?: string }
+  ) => Promise<void>;
   appVersion?: string;
   gitSha?: string | null;
   mode?: string;
@@ -30,6 +35,7 @@ export function ReceiptDrawer({
   selected,
   onToggleSelect,
   onDelete,
+  onUpdate,
   appVersion,
   gitSha,
   mode,
@@ -37,8 +43,46 @@ export function ReceiptDrawer({
   const [confirming, setConfirming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [showPreview, setShowPreview] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [editProvider, setEditProvider] = useState('');
+  const [editCategory, setEditCategory] = useState<'commute' | 'broadband'>('commute');
+  const [editPickup, setEditPickup] = useState('');
+  const [editDrop, setEditDrop] = useState('');
+
+  useEffect(() => {
+    setShowPreview(false);
+    setEditing(false);
+    setConfirming(false);
+    if (claim) {
+      setEditProvider(claim.provider || '');
+      setEditCategory(claim.category === 'broadband' ? 'broadband' : 'commute');
+      setEditPickup(claim.pickup || '');
+      setEditDrop(claim.drop || '');
+    }
+  }, [claim?.id]);
 
   if (!claim) return null;
+
+  const isEmailReceipt = isEmailRenderedReceipt(claim.source_file);
+  const fileUrl = api.getClaimFileUrl(claim.id);
+
+  const handleSaveEdit = async () => {
+    if (!onUpdate) return;
+    setSaving(true);
+    try {
+      await onUpdate(claim.id, {
+        provider: editProvider.trim() || claim.provider,
+        category: editCategory,
+        pickup: editPickup.trim(),
+        drop: editDrop.trim(),
+      });
+      setEditing(false);
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const copyValue = async (key: string, value: string) => {
     try {
@@ -80,7 +124,7 @@ export function ReceiptDrawer({
           <div className="flex items-start gap-3">
             <BrandLogo provider={claim.provider} size="lg" />
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <span
                   className={`inline-flex items-center rounded-md px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
                     claim.category === 'broadband'
@@ -89,6 +133,20 @@ export function ReceiptDrawer({
                   }`}
                 >
                   {claim.category}
+                </span>
+                <span
+                  title={
+                    isEmailReceipt
+                      ? 'Rendered from Gmail email body (no PDF attachment sent)'
+                      : 'Original PDF receipt attached or uploaded'
+                  }
+                  className={`inline-flex items-center rounded-md px-2 py-0.5 text-[10px] font-semibold ${
+                    isEmailReceipt
+                      ? 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
+                      : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                  }`}
+                >
+                  {isEmailReceipt ? 'Email Receipt' : 'Original PDF'}
                 </span>
                 {claim.trip_direction && (
                   <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600 dark:bg-white/10 dark:text-slate-300">
@@ -152,6 +210,122 @@ export function ReceiptDrawer({
               )}
             </div>
           </div>
+
+          {/* Quick Actions: Preview PDF & Inline Edit */}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowPreview((v) => !v)}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 dark:hover:bg-white/[0.08] transition"
+            >
+              {showPreview ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              {showPreview ? 'Hide PDF' : 'Preview PDF'}
+            </button>
+            {onUpdate && (
+              <button
+                type="button"
+                onClick={() => setEditing((v) => !v)}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 dark:hover:bg-white/[0.08] transition"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                {editing ? 'Cancel Edit' : 'Quick Edit'}
+              </button>
+            )}
+          </div>
+
+          {showPreview && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-semibold uppercase tracking-wider text-slate-400">
+                  Live Document Preview
+                </span>
+                <a
+                  href={fileUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+                >
+                  Open full
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              </div>
+              <div className="overflow-hidden rounded-xl border border-slate-200/80 dark:border-white/10 bg-slate-100 dark:bg-black/40 h-72">
+                <iframe
+                  title={`Receipt preview for ${claim.provider}`}
+                  src={fileUrl}
+                  className="w-full h-full"
+                />
+              </div>
+            </div>
+          )}
+
+          {editing && onUpdate && (
+            <div className="rounded-xl border border-indigo-200/70 bg-indigo-50/40 dark:border-indigo-500/30 dark:bg-indigo-500/10 p-4 space-y-3">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+                Edit Claim Details
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="space-y-1 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  Provider
+                  <input
+                    type="text"
+                    value={editProvider}
+                    onChange={(e) => setEditProvider(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0d1117] px-2.5 py-1.5 text-xs"
+                  />
+                </label>
+                <label className="space-y-1 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  Category
+                  <select
+                    value={editCategory}
+                    onChange={(e) => setEditCategory(e.target.value === 'broadband' ? 'broadband' : 'commute')}
+                    className="w-full rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0d1117] px-2.5 py-1.5 text-xs"
+                  >
+                    <option value="commute">Commute</option>
+                    <option value="broadband">Broadband</option>
+                  </select>
+                </label>
+              </div>
+              <label className="block space-y-1 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                Pickup
+                <input
+                  type="text"
+                  value={editPickup}
+                  onChange={(e) => setEditPickup(e.target.value)}
+                  placeholder="Enter pickup location"
+                  className="w-full rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0d1117] px-2.5 py-1.5 text-xs"
+                />
+              </label>
+              <label className="block space-y-1 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                Drop
+                <input
+                  type="text"
+                  value={editDrop}
+                  onChange={(e) => setEditDrop(e.target.value)}
+                  placeholder="Enter drop location"
+                  className="w-full rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0d1117] px-2.5 py-1.5 text-xs"
+                />
+              </label>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setEditing(false)}
+                  disabled={saving}
+                  className="rounded-lg border border-slate-200 dark:border-white/10 px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveEdit}
+                  disabled={saving}
+                  className="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                >
+                  {saving ? 'Saving…' : 'Save'}
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Route */}
           {(claim.pickup || claim.drop) && (

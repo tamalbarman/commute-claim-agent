@@ -73,6 +73,18 @@ export const api = {
       body: JSON.stringify({ claim_ids: claimIds }),
     }),
 
+  updateClaim: (
+    claimId: string,
+    payload: { provider?: string; category?: string; pickup?: string; drop?: string }
+  ) =>
+    request<{ ok: boolean; id: string }>(`/api/claims/${encodeURIComponent(claimId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  getClaimFileUrl: (claimId: string) =>
+    `${API_BASE}/api/claims/${encodeURIComponent(claimId)}/file`,
+
   getTrash: () =>
     request<{ items: TrashItem[]; retention_days: number }>('/api/claims/trash'),
 

@@ -1,0 +1,17 @@
+{
+  "name": "ClaimPulse — Expense & Reimbursement Studio",
+  "short_name": "ClaimPulse",
+  "description": "Privacy-first commute & broadband receipt extraction, spending insights, and one-click claim bundles.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#090b10",
+  "theme_color": "#0d1117",
+  "icons": [
+    {
+      "src": "/icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

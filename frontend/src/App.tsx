@@ -51,7 +51,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from './api';
-import { buildDiagnosticsText, FEEDBACK_FORM_URL } from './feedback';
+import { buildDiagnosticsText, claimNeedsReview, FEEDBACK_FORM_URL, isEmailRenderedReceipt } from './feedback';
 import { BrandLogo } from './components/BrandLogo';
 import { CommandPalette } from './components/CommandPalette';
 import { LegalModal, type LegalTab } from './components/LegalModal';
@@ -145,7 +145,10 @@ export default function App() {
   const [retentionDays, setRetentionDays] = useState(30);
   const [exportBusy, setExportBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [undoIds, setUndoIds] = useState<string[] | null>(null);
+  const [needsReviewOnly, setNeedsReviewOnly] = useState(false);
   const [diagCopied, setDiagCopied] = useState(false);
+  const toastTimerRef = useRef<number | null>(null);
 
   // Filters
   const [startDate, setStartDate] = useState(defaultStartISO());
@@ -207,9 +210,14 @@ export default function App() {
     }
   }, []);
 
-  const showToast = (msg: string) => {
+  const showToast = (msg: string, restoreIds?: string[]) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 4000);
+    setUndoIds(restoreIds && restoreIds.length ? restoreIds : null);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      setUndoIds(null);
+    }, restoreIds && restoreIds.length ? 6500 : 4000);
   };
 
   const bootApp = useCallback(async () => {
@@ -404,11 +412,19 @@ export default function App() {
   };
 
   const claims = data?.claims || [];
+  const needsReviewCount = useMemo(
+    () => claims.filter((c) => claimNeedsReview(c)).length,
+    [claims]
+  );
+  const displayedClaims = useMemo(
+    () => (needsReviewOnly ? claims.filter((c) => claimNeedsReview(c)) : claims),
+    [claims, needsReviewOnly]
+  );
   const allSelected = claims.length > 0 && selectedIds.size === claims.length;
 
   const groupedClaims = useMemo(() => {
     const map = new Map<string, { label: string; total: number; items: ClaimRow[] }>();
-    for (const c of claims) {
+    for (const c of displayedClaims) {
       const ym = c.claim_date.slice(0, 7) || 'other';
       let group = map.get(ym);
       if (!group) {
@@ -419,7 +435,7 @@ export default function App() {
       group.items.push(c);
     }
     return Array.from(map.entries()).map(([key, g]) => ({ key, ...g }));
-  }, [claims]);
+  }, [displayedClaims]);
 
   const toggleAll = () => {
     if (allSelected) setSelectedIds(new Set());
@@ -450,11 +466,29 @@ export default function App() {
     if (!ids.length) return;
     try {
       const res = await api.deleteClaims(ids);
-      showToast(`Moved ${res.deleted} receipt(s) to Recycle Bin (${res.retention_days} days)`);
+      showToast(
+        `Moved ${res.deleted} receipt(s) to Recycle Bin`,
+        ids
+      );
       setSelectedIds(new Set());
       await Promise.all([fetchClaims(), fetchTrash()]);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Delete failed');
+    }
+  };
+
+  const handleUpdateClaim = async (
+    id: string,
+    payload: { provider?: string; category?: string; pickup?: string; drop?: string }
+  ) => {
+    try {
+      await api.updateClaim(id, payload);
+      showToast('Updated receipt details');
+      await fetchClaims();
+      setActiveClaim((prev) => (prev && prev.id === id ? { ...prev, ...payload } : prev));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Update failed');
+      throw err;
     }
   };
 
@@ -2265,6 +2299,30 @@ export default function App() {
                         </span>
                       )}
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setNeedsReviewOnly((v) => !v)}
+                      title="Show receipts rendered from email or missing a commute route"
+                      className={`shrink-0 inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-2.5 sm:py-2 text-xs font-semibold transition ${
+                        needsReviewOnly
+                          ? 'bg-amber-500 text-white shadow-sm'
+                          : 'bg-[#f4f5f7] text-slate-600 hover:bg-[#e8eaee] dark:bg-white/[0.06] dark:text-slate-300'
+                      }`}
+                    >
+                      <span className="hidden sm:inline">Needs Review</span>
+                      <span className="sm:hidden">Review</span>
+                      {needsReviewCount > 0 && (
+                        <span
+                          className={`rounded-full px-1.5 text-[10px] tabular-nums ${
+                            needsReviewOnly
+                              ? 'bg-white/25 text-white'
+                              : 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
+                          }`}
+                        >
+                          {needsReviewCount}
+                        </span>
+                      )}
+                    </button>
                   </div>
 
                   {/* Clean 2-column date range on mobile */}
@@ -2539,6 +2597,15 @@ export default function App() {
                                       · #{c.invoice_id}
                                     </span>
                                   )}
+                                  <span
+                                    className={`inline-flex items-center rounded px-1.5 py-px text-[9px] font-semibold uppercase tracking-wide ${
+                                      isEmailRenderedReceipt(c.source_file)
+                                        ? 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
+                                        : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                                    }`}
+                                  >
+                                    {isEmailRenderedReceipt(c.source_file) ? 'Email PDF' : 'Original PDF'}
+                                  </span>
                                 </div>
 
                                 {(c.pickup || c.drop) ? (
@@ -2714,6 +2781,19 @@ export default function App() {
         <div className="fixed top-16 lg:top-auto lg:bottom-7 right-4 left-4 sm:left-auto z-50 inline-flex items-center justify-center sm:justify-start gap-2.5 rounded-full bg-[#0d1117]/95 dark:bg-white/95 backdrop-blur-xl text-white dark:text-[#0d1117] pl-4 pr-3 py-2.5 text-xs font-semibold shadow-2xl animate-fade-up">
           <CheckCircle2 className="h-4 w-4 text-emerald-400 dark:text-emerald-600 shrink-0" />
           <span>{toast}</span>
+          {undoIds && undoIds.length > 0 && (
+            <button
+              type="button"
+              onClick={async () => {
+                const ids = undoIds;
+                setUndoIds(null);
+                await handleRestoreClaims(ids);
+              }}
+              className="inline-flex items-center gap-1 rounded-full bg-emerald-500/25 dark:bg-emerald-600/20 text-emerald-300 dark:text-emerald-700 px-2.5 py-0.5 text-[11px] font-bold hover:bg-emerald-500/40 transition shrink-0"
+            >
+              Undo
+            </button>
+          )}
           {/fail|error|unable|denied/i.test(toast) && (
             <a
               href={FEEDBACK_FORM_URL}
@@ -2742,6 +2822,7 @@ export default function App() {
         selected={activeClaim ? selectedIds.has(activeClaim.id) : false}
         onToggleSelect={toggleOne}
         onDelete={async (id) => handleDeleteClaims([id])}
+        onUpdate={handleUpdateClaim}
         appVersion={config?.version}
         gitSha={config?.git_sha}
         mode={config?.public_mode ? 'public' : 'local'}

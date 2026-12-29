@@ -605,6 +605,51 @@ class TestApiEndpoints(unittest.TestCase):
         self.assertIn("runs", res.json())
         self.assertIsInstance(res.json()["runs"], list)
 
+    def test_update_claim_and_file_preview(self) -> None:
+        from src.service import get_workspace_paths
+
+        ws = get_workspace_paths(None)
+        _seed_claim(
+            ws["db_path"],
+            file_hash="hash_edit_1",
+            claim_date="2026-12-10",
+            category="commute",
+            provider="Uber",
+            invoice_id="UB-EDIT-1",
+            amount_inr=210.0,
+            pickup="",
+            drop="",
+            source_file="uber_edit_test.pdf",
+        )
+        r_upd = self.client.patch(
+            "/api/claims/hash_edit_1",
+            json={"provider": "Rapido", "pickup": "Home", "drop": "Office"},
+        )
+        self.assertEqual(r_upd.status_code, 200)
+        self.assertTrue(r_upd.json()["ok"])
+
+        r_get = self.client.get("/api/claims?start_date=2026-12-01&end_date=2026-12-31")
+        self.assertEqual(r_get.status_code, 200)
+        claim = next(c for c in r_get.json()["claims"] if c["id"] == "hash_edit_1")
+        self.assertEqual(claim["provider"], "Rapido")
+        self.assertEqual(claim["pickup"], "Home")
+        self.assertEqual(claim["drop"], "Office")
+
+        r_missing_upd = self.client.patch("/api/claims/does_not_exist", json={"provider": "Uber"})
+        self.assertEqual(r_missing_upd.status_code, 404)
+
+        r_file_404 = self.client.get("/api/claims/hash_edit_1/file")
+        self.assertEqual(r_file_404.status_code, 404)
+
+        # Write a real PDF into workspace claims_dir and verify inline serving
+        pdf_path = ws["claims_dir"] / "uber_edit_test.pdf"
+        pdf_path.write_bytes(b"%PDF-1.4\n%test\n")
+        r_file = self.client.get("/api/claims/hash_edit_1/file")
+        self.assertEqual(r_file.status_code, 200)
+        self.assertEqual(r_file.headers["content-type"], "application/pdf")
+        self.assertIn("inline;", r_file.headers["content-disposition"])
+        self.assertEqual(r_file.headers["x-content-type-options"], "nosniff")
+
 
 if __name__ == "__main__":
     unittest.main()

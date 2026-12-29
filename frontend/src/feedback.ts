@@ -36,3 +36,23 @@ export function buildDiagnosticsText(ctx: DiagnosticsContext): string {
   if (ctx.error) lines.push(`Error: ${ctx.error.slice(0, 240)}`);
   return lines.join('\n');
 }
+
+export function isEmailRenderedReceipt(sourceFile?: string | null): boolean {
+  const low = (sourceFile || '').toLowerCase();
+  return low.includes('email_receipt_') || low.endsWith('.txt');
+}
+
+export function claimNeedsReview(claim: {
+  source_file?: string | null;
+  category?: string | null;
+  pickup?: string | null;
+  drop?: string | null;
+}): boolean {
+  if (isEmailRenderedReceipt(claim.source_file)) return true;
+  if ((claim.category || '').toLowerCase() === 'commute') {
+    const p = (claim.pickup || '').trim();
+    const d = (claim.drop || '').trim();
+    if (!p || !d || p === '-' || d === '-') return true;
+  }
+  return false;
+}

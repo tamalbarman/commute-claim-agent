@@ -38,6 +38,7 @@ from src.service import (
     delete_claims_for_user,
     delete_user_workspace,
     export_claim_package,
+    find_claim_file_for_user,
     ingest_uploaded_files,
     is_public_mode,
     list_recycle_bin_claims,
@@ -46,6 +47,7 @@ from src.service import (
     query_claims_and_analytics,
     restore_claims_for_user,
     sync_gmail_for_user,
+    update_claim_for_user,
 )
 
 load_env_file()
@@ -156,7 +158,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=_allowed_origins(),
     allow_credentials=True,
-    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization"],
 )
 
@@ -517,6 +519,53 @@ async def upload_receipts(
         user_email=sess.get("email"),
         files=read_files,
         engine_mode=engine_mode,
+    )
+
+
+class UpdateClaimRequest(BaseModel):
+    provider: str | None = None
+    category: str | None = None
+    pickup: str | None = None
+    drop: str | None = None
+
+
+@app.patch("/api/claims/{claim_id}")
+def update_claim(
+    claim_id: str,
+    payload: UpdateClaimRequest,
+    sess: dict[str, Any] = Depends(_require_user),
+) -> dict[str, Any]:
+    updated = update_claim_for_user(
+        user_email=sess.get("email"),
+        claim_id=claim_id,
+        provider=payload.provider,
+        category=payload.category,
+        pickup=payload.pickup,
+        drop=payload.drop,
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="Claim not found or no valid fields to update.")
+    return {"ok": True, "id": claim_id}
+
+
+@app.get("/api/claims/{claim_id}/file")
+def get_claim_file(
+    claim_id: str,
+    sess: dict[str, Any] = Depends(_require_user),
+):
+    from fastapi.responses import FileResponse
+
+    target = find_claim_file_for_user(user_email=sess.get("email"), claim_id=claim_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail="Receipt file not available on disk.")
+    media = "application/pdf" if target.suffix.lower() == ".pdf" else "text/plain; charset=utf-8"
+    return FileResponse(
+        path=str(target),
+        media_type=media,
+        headers={
+            "Content-Disposition": f'inline; filename="{target.name.replace(chr(34), "")}"',
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 
