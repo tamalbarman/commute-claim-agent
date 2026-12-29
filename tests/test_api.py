@@ -648,7 +648,43 @@ class TestApiEndpoints(unittest.TestCase):
         self.assertEqual(r_file.status_code, 200)
         self.assertEqual(r_file.headers["content-type"], "application/pdf")
         self.assertIn("inline;", r_file.headers["content-disposition"])
+        # File preview uses frame-ancestors instead of X-Frame-Options: DENY
+        self.assertNotIn("x-frame-options", {k.lower() for k in r_file.headers})
+        self.assertIn("frame-ancestors", r_file.headers.get("content-security-policy", ""))
+        self.assertIn("no-store", r_file.headers.get("cache-control", ""))
         self.assertEqual(r_file.headers["x-content-type-options"], "nosniff")
+
+    def test_request_id_cache_control_and_rate_limit(self) -> None:
+        r = self.client.get("/api/claims")
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.headers.get("x-request-id"))
+        self.assertIn("no-store", r.headers.get("cache-control", ""))
+        self.assertEqual(r.headers.get("pragma"), "no-cache")
+        self.assertEqual(
+            r.headers.get("cross-origin-opener-policy"),
+            "same-origin-allow-popups",
+        )
+
+        # Safe caller-provided request ID is echoed; malicious one is replaced
+        r_ok = self.client.get("/api/claims", headers={"X-Request-ID": "req_abc-123"})
+        self.assertEqual(r_ok.headers.get("x-request-id"), "req_abc-123")
+        r_bad = self.client.get("/api/claims", headers={"X-Request-ID": "bad\nvalue!!!"})
+        self.assertNotEqual(r_bad.headers.get("x-request-id"), "bad\nvalue!!!")
+
+        # Sliding-window rate limit triggers 429 with Retry-After and X-Request-ID
+        api_mod._RATE_LIMIT_BUCKETS.clear()
+        try:
+            with patch.dict(os.environ, {"DISABLE_RATE_LIMIT": "false"}):
+                for _ in range(20):
+                    resp = self.client.get("/api/auth/login")
+                    self.assertNotEqual(resp.status_code, 429)
+                blocked = self.client.get("/api/auth/login")
+                self.assertEqual(blocked.status_code, 429)
+                self.assertTrue(blocked.headers.get("retry-after"))
+                self.assertTrue(blocked.headers.get("x-request-id"))
+                self.assertIn("request_id", blocked.json())
+        finally:
+            api_mod._RATE_LIMIT_BUCKETS.clear()
 
 
 if __name__ == "__main__":

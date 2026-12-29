@@ -53,6 +53,7 @@ import {
 import { api } from './api';
 import { buildDiagnosticsText, claimNeedsReview, FEEDBACK_FORM_URL, isEmailRenderedReceipt } from './feedback';
 import { BrandLogo } from './components/BrandLogo';
+import { DatePresetTabs } from './components/DatePresetTabs';
 import { CommandPalette } from './components/CommandPalette';
 import { LegalModal, type LegalTab } from './components/LegalModal';
 import { LoginGate } from './components/LoginGate';
@@ -935,36 +936,29 @@ export default function App() {
               </p>
             </div>
             {activeNav !== 'settings' && (
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2.5 flex-wrap">
                 {activeNav === 'overview' && (
-                  <span className="text-xs font-medium text-slate-400 dark:text-slate-500 tabular-nums">
+                  <span
+                    key={`${startDate}-${endDate}`}
+                    className={`text-xs font-medium text-slate-400 dark:text-slate-500 tabular-nums animate-range-swap transition-opacity duration-200 ${
+                      loadingClaims ? 'opacity-60' : 'opacity-100'
+                    }`}
+                  >
                     {formatFriendlyDate(startDate)} – {formatFriendlyDate(endDate)}
                   </span>
                 )}
-                <div className="inline-flex rounded-full bg-white dark:bg-[#12151c] p-1 border border-black/[0.06] dark:border-white/[0.07] shadow-sm">
-                  {(
-                    [
-                      ['30d', '30D'],
-                      ['month', 'Month'],
-                      ['90d', '90D'],
-                      ['fy', 'FY'],
-                      ['1y', '1Y'],
-                    ] as [DatePreset, string][]
-                  ).map(([id, label]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => applyDatePreset(id)}
-                      className={`rounded-full px-3 py-1 text-[11px] font-semibold transition ${
-                        datePreset === id
-                          ? 'bg-[#0d1117] text-white dark:bg-white dark:text-[#0d1117]'
-                          : 'text-slate-500 hover:text-[#0d1117] dark:text-slate-400 dark:hover:text-white'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
+                <DatePresetTabs
+                  options={[
+                    { id: '30d', label: '30D' },
+                    { id: 'month', label: 'Month' },
+                    { id: '90d', label: '90D' },
+                    { id: 'fy', label: 'FY' },
+                    { id: '1y', label: '1Y' },
+                  ]}
+                  value={datePreset}
+                  onChange={applyDatePreset}
+                  loading={loadingClaims}
+                />
               </div>
             )}
           </div>

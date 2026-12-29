@@ -7,17 +7,20 @@ and selective ZIP/XLSX/CSV claim package exports.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import secrets
+import threading
 import time
+from collections import deque
 from datetime import date, timedelta
 from typing import Any
 from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from src.extractor import check_cloud_llm_status, check_ollama_status
@@ -159,20 +162,136 @@ app.add_middleware(
     allow_origins=_allowed_origins(),
     allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization"],
+    allow_headers=["Content-Type", "Authorization", "X-Request-ID"],
+    expose_headers=["X-Request-ID", "Content-Disposition", "Retry-After"],
 )
+
+# Sliding-window rate limits (requests per window_seconds) keyed by client bucket.
+_RATE_LIMIT_LOCK = threading.Lock()
+_RATE_LIMIT_BUCKETS: dict[str, deque[float]] = {}
+_RATE_LIMIT_RULES: tuple[tuple[str, str | None, int, int], ...] = (
+    ("/api/auth/login", "GET", 20, 60),
+    ("/api/sync", "POST", 10, 60),
+    ("/api/export/", "POST", 20, 60),
+    ("/api/account", "DELETE", 5, 60),
+)
+_NO_STORE_PREFIXES = ("/api/auth/", "/api/claims", "/api/export/", "/api/account", "/api/sync")
+
+
+def _client_key(request: Request) -> str:
+    forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    raw_ip = forwarded or (request.client.host if request.client else "unknown")
+    # Hash IP so logs and in-memory keys never store raw client addresses.
+    return hashlib.sha256(raw_ip.encode("utf-8")).hexdigest()[:12]
+
+
+def _check_rate_limit(path: str, method: str, client_id: str) -> int | None:
+    """Returns retry-after seconds if rate-limited, otherwise None."""
+    if os.getenv("DISABLE_RATE_LIMIT", "").lower() in ("1", "true", "yes"):
+        return None
+    for prefix, required_method, max_req, window_sec in _RATE_LIMIT_RULES:
+        if path.startswith(prefix) and (required_method is None or method == required_method):
+            bucket_key = f"{client_id}:{prefix}:{method}"
+            now = time.monotonic()
+            cutoff = now - window_sec
+            with _RATE_LIMIT_LOCK:
+                dq = _RATE_LIMIT_BUCKETS.get(bucket_key)
+                if dq is None:
+                    dq = deque()
+                    _RATE_LIMIT_BUCKETS[bucket_key] = dq
+                while dq and dq[0] <= cutoff:
+                    dq.popleft()
+                if len(dq) >= max_req:
+                    retry_after = max(1, int(window_sec - (now - dq[0])))
+                    return retry_after
+                dq.append(now)
+            return None
+    return None
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    req_id = getattr(request.state, "request_id", None) or secrets.token_hex(6)
+    logger.exception(
+        "unhandled_error request_id=%s method=%s path=%s",
+        req_id,
+        request.method,
+        request.url.path,
+    )
+    detail = "Internal server error." if is_public_mode() else f"Internal server error ({type(exc).__name__})."
+    return JSONResponse(
+        status_code=500,
+        content={"detail": detail, "request_id": req_id},
+        headers={"X-Request-ID": req_id, "Cache-Control": "no-store"},
+    )
 
 
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
+    incoming_id = (request.headers.get("x-request-id") or "").strip()
+    safe_req_id = (
+        incoming_id
+        if incoming_id and len(incoming_id) <= 64 and incoming_id.replace("-", "").replace("_", "").isalnum()
+        else secrets.token_hex(8)
+    )
+    request.state.request_id = safe_req_id
+    started = time.perf_counter()
+    path = request.url.path
+    method = request.method
+    client_id = _client_key(request)
+
+    retry_after = _check_rate_limit(path, method, client_id)
+    if retry_after is not None:
+        logger.warning(
+            "rate_limited request_id=%s method=%s path=%s client=%s retry_after=%s",
+            safe_req_id,
+            method,
+            path,
+            client_id,
+            retry_after,
+        )
+        return JSONResponse(
+            status_code=429,
+            content={"detail": "Too many requests. Please wait and try again.", "request_id": safe_req_id},
+            headers={
+                "Retry-After": str(retry_after),
+                "X-Request-ID": safe_req_id,
+                "Cache-Control": "no-store",
+            },
+        )
+
     response = await call_next(request)
+    duration_ms = round((time.perf_counter() - started) * 1000, 1)
+
+    response.headers.setdefault("X-Request-ID", safe_req_id)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
-    response.headers.setdefault("X-Frame-Options", "DENY")
+    # Allow inline receipt PDF previews ONLY from our configured frontend origins.
+    if path.startswith("/api/claims/") and path.endswith("/file"):
+        ancestors = " ".join(["'self'", *_allowed_origins()])
+        response.headers.setdefault("Content-Security-Policy", f"frame-ancestors {ancestors}")
+    else:
+        response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
+    if any(path.startswith(prefix) for prefix in _NO_STORE_PREFIXES):
+        response.headers.setdefault("Cache-Control", "private, no-store")
+        response.headers.setdefault("Pragma", "no-cache")
     if _is_https_env():
         response.headers.setdefault(
             "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
+
+    # Privacy-safe structured request log (omits query strings, emails, cookies, and tokens).
+    if path != "/api/health":
+        logger.info(
+            "http_request request_id=%s method=%s path=%s status=%s duration_ms=%s client=%s",
+            safe_req_id,
+            method,
+            path,
+            response.status_code,
+            duration_ms,
+            client_id,
         )
     return response
 

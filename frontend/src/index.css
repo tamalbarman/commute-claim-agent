@@ -266,6 +266,22 @@
   animation: saas-fade-up 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+@keyframes range-swap {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-range-swap {
+  display: inline-block;
+  animation: range-swap 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 @keyframes winter-float {
   0%, 100% { transform: translateY(0px); }
   50% { transform: translateY(-6px); }
@@ -291,6 +307,7 @@
 @media (prefers-reduced-motion: reduce) {
   .animate-bar-wave,
   .animate-float,
+  .animate-range-swap,
   .boot-progress-bar,
   .loader-shimmer {
     animation: none !important;
